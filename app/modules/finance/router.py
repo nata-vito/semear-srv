@@ -14,16 +14,23 @@ from app.core.deps import (
     require_church_admin,
 )
 from app.modules.finance.admin_service import (
+    batch_approve_inflows,
     close_month,
     create_admin_inflow,
     create_admin_outflow,
     create_category,
+    create_tithe_transfer_outflow,
+    export_annual_balance_sheet_csv,
     export_balance_sheet_csv,
+    get_annual_balance_sheet,
     get_balance_sheet,
     get_church_evolution,
+    get_member_report,
+    list_admin_categories,
     list_admin_transactions,
     list_church_members,
     review_inflow,
+    update_category,
 )
 from app.modules.finance.models import (
     AttachmentType,
@@ -33,15 +40,21 @@ from app.modules.finance.models import (
 )
 from app.modules.finance.schemas import (
     AdminTransactionResponse,
+    AnnualBalanceSheetResponse,
     BalanceSheetResponse,
+    BatchApproveInflowsRequest,
+    BatchApproveInflowsResponse,
     CategoryResponse,
     ChurchEvolutionResponse,
     ChurchMemberItemResponse,
     CloseMonthRequest,
     ContributionResponse,
     CreateCategoryRequest,
+    CreateTitheTransferRequest,
     MemberEvolutionResponse,
+    MemberReportResponse,
     ReviewContributionRequest,
+    UpdateCategoryRequest,
 )
 from app.modules.finance.service import (
     create_member_contribution,
@@ -192,6 +205,27 @@ async def download_attachment_endpoint(
 # =============================================================================
 
 
+@router.get(
+    "/admin/categories",
+    response_model=list[CategoryResponse],
+    operation_id="admin_list_categories",
+    summary="ADM lista categorias da igreja (incluindo inativas e regras de Dízimo dos Dízimos)",
+)
+async def admin_list_categories_endpoint(
+    tenant: Annotated[Tenant, Depends(get_current_tenant)],
+    _admin_membership: Annotated[TenantMembership, Depends(require_church_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    kind: Annotated[TransactionKind | None, Query()] = None,
+    include_inactive: Annotated[bool, Query()] = True,
+) -> list[CategoryResponse]:
+    return await list_admin_categories(
+        db=db,
+        tenant_id=tenant.id,
+        kind=kind,
+        include_inactive=include_inactive,
+    )
+
+
 @router.post(
     "/admin/categories",
     response_model=CategoryResponse,
@@ -209,25 +243,72 @@ async def admin_create_category_endpoint(
     return await create_category(db=db, tenant_id=tenant.id, admin=admin, payload=payload)
 
 
+@router.patch(
+    "/admin/categories/{category_id}",
+    response_model=CategoryResponse,
+    operation_id="admin_update_category",
+    summary="ADM edita categoria (renomear, Dízimo dos Dízimos, ordem ou ativar/desativar)",
+)
+async def admin_update_category_endpoint(
+    category_id: str,
+    payload: UpdateCategoryRequest,
+    tenant: Annotated[Tenant, Depends(get_current_tenant)],
+    admin: Annotated[User, Depends(get_current_user)],
+    _admin_membership: Annotated[TenantMembership, Depends(require_church_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> CategoryResponse:
+    return await update_category(
+        db=db,
+        tenant_id=tenant.id,
+        category_id=category_id,
+        admin=admin,
+        payload=payload,
+    )
+
+
 @router.get(
     "/admin/members",
     response_model=list[ChurchMemberItemResponse],
     operation_id="admin_list_church_members",
-    summary="ADM lista os membros ativos da igreja (para vincular lançamentos manuais)",
+    summary="ADM busca/lista os membros ativos da igreja",
 )
 async def admin_list_members_endpoint(
     tenant: Annotated[Tenant, Depends(get_current_tenant)],
     _admin_membership: Annotated[TenantMembership, Depends(require_church_admin)],
     db: Annotated[AsyncSession, Depends(get_db)],
+    search: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[ChurchMemberItemResponse]:
-    return await list_church_members(db=db, tenant_id=tenant.id)
+    return await list_church_members(db=db, tenant_id=tenant.id, search=search, limit=limit)
+
+
+@router.get(
+    "/admin/members/{user_id}/report",
+    response_model=MemberReportResponse,
+    operation_id="admin_get_member_report",
+    summary="ADM consulta o relatório financeiro individual de um membro (extrato e evolução)",
+)
+async def admin_get_member_report_endpoint(
+    user_id: str,
+    tenant: Annotated[Tenant, Depends(get_current_tenant)],
+    _admin_membership: Annotated[TenantMembership, Depends(require_church_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
+) -> MemberReportResponse:
+    target_year = year or date.today().year
+    return await get_member_report(
+        db=db,
+        tenant_id=tenant.id,
+        member_user_id=user_id,
+        year=target_year,
+    )
 
 
 @router.get(
     "/admin/inflows",
     response_model=list[AdminTransactionResponse],
     operation_id="admin_list_inflows",
-    summary="ADM lista todas as entradas da igreja (fila de conferência e histórico)",
+    summary="ADM lista todas as entradas da igreja (com pesquisa por membro/descrição)",
 )
 async def admin_list_inflows_endpoint(
     tenant: Annotated[Tenant, Depends(get_current_tenant)],
@@ -238,6 +319,7 @@ async def admin_list_inflows_endpoint(
     category_id: Annotated[str | None, Query()] = None,
     member_user_id: Annotated[str | None, Query()] = None,
     status_filter: Annotated[TransactionStatus | None, Query(alias="status")] = None,
+    search: Annotated[str | None, Query()] = None,
 ) -> list[AdminTransactionResponse]:
     return await list_admin_transactions(
         db=db,
@@ -248,6 +330,7 @@ async def admin_list_inflows_endpoint(
         category_id=category_id,
         member_user_id=member_user_id,
         status_filter=status_filter,
+        search=search,
     )
 
 
@@ -284,6 +367,27 @@ async def admin_create_inflow_endpoint(
         description=description,
         attachment_type=attachment_type,
         receipt=receipt,
+    )
+
+
+@router.post(
+    "/admin/inflows/review-batch",
+    response_model=BatchApproveInflowsResponse,
+    operation_id="admin_batch_approve_inflows",
+    summary="ADM aprova em lote lançamentos pendentes (todos do filtro ou selecionados)",
+)
+async def admin_batch_approve_inflows_endpoint(
+    payload: BatchApproveInflowsRequest,
+    tenant: Annotated[Tenant, Depends(get_current_tenant)],
+    admin: Annotated[User, Depends(get_current_user)],
+    _admin_membership: Annotated[TenantMembership, Depends(require_church_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> BatchApproveInflowsResponse:
+    return await batch_approve_inflows(
+        db=db,
+        tenant_id=tenant.id,
+        admin=admin,
+        payload=payload,
     )
 
 
@@ -370,7 +474,7 @@ async def admin_create_outflow_endpoint(
     "/admin/balance-sheet",
     response_model=BalanceSheetResponse,
     operation_id="admin_get_balance_sheet",
-    summary="ADM consulta o balancete mensal consolidado da igreja",
+    summary="ADM consulta o balancete mensal consolidado da igreja (inclui Dízimo dos Dízimos)",
 )
 async def admin_get_balance_sheet_endpoint(
     tenant: Annotated[Tenant, Depends(get_current_tenant)],
@@ -404,6 +508,28 @@ async def admin_close_month_endpoint(
     return await close_month(db=db, tenant_id=tenant.id, admin=admin, payload=payload)
 
 
+@router.post(
+    "/admin/balance-sheet/tithe-transfer",
+    response_model=AdminTransactionResponse,
+    status_code=status.HTTP_201_CREATED,
+    operation_id="admin_create_tithe_transfer",
+    summary="ADM lança automaticamente a saída de repasse do Dízimo dos Dízimos do mês",
+)
+async def admin_create_tithe_transfer_endpoint(
+    payload: CreateTitheTransferRequest,
+    tenant: Annotated[Tenant, Depends(get_current_tenant)],
+    admin: Annotated[User, Depends(get_current_user)],
+    _admin_membership: Annotated[TenantMembership, Depends(require_church_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AdminTransactionResponse:
+    return await create_tithe_transfer_outflow(
+        db=db,
+        tenant_id=tenant.id,
+        admin=admin,
+        payload=payload,
+    )
+
+
 @router.get(
     "/admin/balance-sheet/export",
     operation_id="admin_export_balance_sheet_csv",
@@ -427,6 +553,48 @@ async def admin_export_balance_sheet_endpoint(
         month=target_month,
     )
     filename = f"balancete_{tenant.slug}_{target_year}_{target_month:02d}.csv"
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get(
+    "/admin/balance-sheet/annual",
+    response_model=AnnualBalanceSheetResponse,
+    operation_id="admin_get_annual_balance_sheet",
+    summary="ADM consulta o balancete anual consolidado (12 meses + Dízimo dos Dízimos)",
+)
+async def admin_get_annual_balance_sheet_endpoint(
+    tenant: Annotated[Tenant, Depends(get_current_tenant)],
+    _admin_membership: Annotated[TenantMembership, Depends(require_church_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
+) -> AnnualBalanceSheetResponse:
+    target_year = year or date.today().year
+    return await get_annual_balance_sheet(db=db, tenant_id=tenant.id, year=target_year)
+
+
+@router.get(
+    "/admin/balance-sheet/annual/export",
+    operation_id="admin_export_annual_balance_sheet_csv",
+    summary="Exporta o balancete anual da igreja em CSV (Excel)",
+)
+async def admin_export_annual_balance_sheet_endpoint(
+    tenant: Annotated[Tenant, Depends(get_current_tenant)],
+    _admin_membership: Annotated[TenantMembership, Depends(require_church_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
+) -> Response:
+    target_year = year or date.today().year
+    csv_bytes = await export_annual_balance_sheet_csv(
+        db=db,
+        tenant_id=tenant.id,
+        church_name=tenant.name,
+        year=target_year,
+    )
+    filename = f"balancete_anual_{tenant.slug}_{target_year}.csv"
     return Response(
         content=csv_bytes,
         media_type="text/csv; charset=utf-8",

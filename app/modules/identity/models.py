@@ -20,7 +20,7 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     google_sub: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
-    full_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    full_name: Mapped[str] = mapped_column(String(160), index=True, nullable=False)
     avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     # Normalized E.164 phone (e.g. +5511999999999) for WhatsApp/agent member lookup
     phone: Mapped[str | None] = mapped_column(String(30), index=True, nullable=True)

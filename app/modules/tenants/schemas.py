@@ -1,4 +1,5 @@
 import re
+from decimal import Decimal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
@@ -26,6 +27,14 @@ class PublicTenantConfigResponse(BaseModel):
     is_platform_default: bool = Field(
         default=False,
         description="True when no verified church custom domain matched.",
+    )
+    tithe_of_tithes_enabled: bool = Field(
+        default=True,
+        description="Whether Dízimo dos Dízimos calculation is enabled.",
+    )
+    tithe_of_tithes_rate: Decimal = Field(
+        default=Decimal("10.00"),
+        description="Percentage rate for Dízimo dos Dízimos.",
     )
     theme: TenantThemeSchema
 
@@ -97,6 +106,8 @@ class UpdateChurchBrandingRequest(BaseModel):
     accent_color: str | None = None
     city: str | None = Field(default=None, max_length=100)
     state: str | None = Field(default=None, min_length=2, max_length=2)
+    tithe_of_tithes_enabled: bool | None = None
+    tithe_of_tithes_rate: Decimal | None = Field(default=None, ge=Decimal(0), le=Decimal(100))
 
     @field_validator("primary_color", "secondary_color", "accent_color")
     @classmethod

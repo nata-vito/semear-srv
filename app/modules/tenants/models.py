@@ -1,7 +1,8 @@
 import enum
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, String
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -33,6 +34,20 @@ class Tenant(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     primary_color: Mapped[str] = mapped_column(String(7), default="#1E40AF", nullable=False)
     secondary_color: Mapped[str] = mapped_column(String(7), default="#0F172A", nullable=False)
     accent_color: Mapped[str] = mapped_column(String(7), default="#10B981", nullable=False)
+
+    # Financial rules (Tithe of Tithes / Dízimo dos Dízimos)
+    tithe_of_tithes_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default="1",
+        nullable=False,
+    )
+    tithe_of_tithes_rate: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2),
+        default=Decimal("10.00"),
+        server_default="10.00",
+        nullable=False,
+    )
 
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 

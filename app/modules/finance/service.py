@@ -88,6 +88,9 @@ async def list_categories(
             name=c.name,
             kind=c.kind.value,
             is_system=c.is_system,
+            is_active=c.is_active,
+            subject_to_tithe_of_tithes=c.subject_to_tithe_of_tithes,
+            sort_order=c.sort_order,
         )
         for c in categories
     ]

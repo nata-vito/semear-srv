@@ -17,6 +17,7 @@ Construída com **Python + FastAPI + SQLAlchemy 2.0 (async) + Alembic**, organiz
 - [x] **Fase 2 — Portal do Membro**: lançamento de dízimos/ofertas com comprovante obrigatório (JPG/PNG/WEBP/PDF até 5 MB), idempotência, download protegido, histórico filtrável e evolução mês a mês.
 - [x] **Fase 3 — Gestão Financeira ADM**: conferência de entradas, lançamento manual vinculado a membro específico ou anônimo, controle de saídas, balancete mensal com fechamento/trava, exportação CSV e evolução mês a mês da igreja.
 - [x] **Fase 4 — Integrações (Agentes & WhatsApp), White-Label Editável & Deploy Free Tier**: API Keys por igreja (`X-API-Key` com escopos), lookup de membro por WhatsApp, lançamento via WhatsApp com idempotência, edição de branding white-label (`PATCH /tenants/me/branding`), adaptador S3 e guia `DEPLOY.md`.
+- [x] **Onda 1 — Produtividade Financeira & Tesouraria**: categorias customizadas dinâmicas (CRUD + soft-delete + flag `subject_to_tithe_of_tithes`), aprovação em lote de pendentes (`/admin/inflows/review-batch`), busca por nome de membro + relatório individual (`/admin/members/{id}/report`), balancete anual consolidado (`/admin/balance-sheet/annual`) e cálculo configurável de **Dízimo dos Dízimos** com repasse em 1 clique e snapshot imutável ao fechar mês.
 
 ---
 
@@ -96,14 +97,19 @@ Acesse:
 | **Finance** | `GET /api/v1/finance/contributions/me` | Autenticado | Histórico do próprio membro (`?year=&month=&status=`) |
 | **Finance** | `GET /api/v1/finance/contributions/me/evolution` | Autenticado | Resumo anual e série mês a mês (12 meses) do membro |
 | **Finance** | `GET /api/v1/finance/attachments/{id}/download` | Dono ou ADM | Visualiza/baixa comprovante com controle estrito de privacidade |
-| **Finance ADM** | `GET /api/v1/finance/admin/members` | `CHURCH_ADMIN` | Lista membros ativos da igreja (para vincular lançamentos manuais) |
-| **Finance ADM** | `POST /api/v1/finance/admin/categories` | `CHURCH_ADMIN` | Cria categoria customizada (`INCOME` ou `EXPENSE`) |
-| **Finance ADM** | `GET / POST /api/v1/finance/admin/inflows` | `CHURCH_ADMIN` | Lista entradas / registra entrada manual (vinculada a membro específico ou anônima) |
+| **Finance ADM** | `GET /api/v1/finance/admin/members` | `CHURCH_ADMIN` | Busca/lista membros ativos (`?search=&limit=`) |
+| **Finance ADM** | `GET /api/v1/finance/admin/members/{user_id}/report` | `CHURCH_ADMIN` | Relatório financeiro individual do membro (extrato e evolução anual) |
+| **Finance ADM** | `GET / POST / PATCH /api/v1/finance/admin/categories` | `CHURCH_ADMIN` | CRUD dinâmico de categorias (renomear, ordem, Dízimo dos Dízimos, ativar/desativar) |
+| **Finance ADM** | `GET / POST /api/v1/finance/admin/inflows` | `CHURCH_ADMIN` | Lista entradas (com `?search=`) / registra entrada manual |
+| **Finance ADM** | `POST /api/v1/finance/admin/inflows/review-batch` | `CHURCH_ADMIN` | Aprovação em lote de pendentes (selecionados ou filtro atual) |
 | **Finance ADM** | `POST /api/v1/finance/admin/inflows/{id}/review` | `CHURCH_ADMIN` | Confirma ou rejeita lançamento pendente de membro |
 | **Finance ADM** | `GET / POST /api/v1/finance/admin/outflows` | `CHURCH_ADMIN` | Lista e registra saídas/despesas da igreja (nota fiscal opcional) |
-| **Finance ADM** | `GET /api/v1/finance/admin/balance-sheet` | `CHURCH_ADMIN` | Balancete mensal consolidado (Saldo Anterior + Entradas - Saídas = Saldo Final) |
-| **Finance ADM** | `POST /api/v1/finance/admin/balance-sheet/close` | `CHURCH_ADMIN` | Fecha balancete do mês (trava lançamentos retroativos) |
-| **Finance ADM** | `GET /api/v1/finance/admin/balance-sheet/export` | `CHURCH_ADMIN` | Exporta balancete em CSV (compatível com Excel) |
+| **Finance ADM** | `GET /api/v1/finance/admin/balance-sheet` | `CHURCH_ADMIN` | Balancete mensal consolidado + cálculo de Dízimo dos Dízimos |
+| **Finance ADM** | `POST /api/v1/finance/admin/balance-sheet/tithe-transfer` | `CHURCH_ADMIN` | Lança automaticamente a saída de repasse do Dízimo dos Dízimos |
+| **Finance ADM** | `POST /api/v1/finance/admin/balance-sheet/close` | `CHURCH_ADMIN` | Fecha balancete do mês (trava retroativos + congela Dízimo dos Dízimos) |
+| **Finance ADM** | `GET /api/v1/finance/admin/balance-sheet/export` | `CHURCH_ADMIN` | Exporta balancete mensal em CSV (Excel) |
+| **Finance ADM** | `GET /api/v1/finance/admin/balance-sheet/annual` | `CHURCH_ADMIN` | Balancete anual consolidado (12 meses + Dízimo dos Dízimos) |
+| **Finance ADM** | `GET /api/v1/finance/admin/balance-sheet/annual/export` | `CHURCH_ADMIN` | Exporta balancete anual em CSV (Excel) |
 | **Finance ADM** | `GET /api/v1/finance/admin/evolution` | `CHURCH_ADMIN` | Evolução mês a mês da igreja (Entradas × Saídas × Saldo) |
 | **Tenants ADM** | `PATCH /api/v1/tenants/me/branding` | `CHURCH_ADMIN` | Atualiza nome, logo e paleta de cores white-label da igreja |
 | **Integrações** | `GET / POST / DELETE /api/v1/integrations/api-keys` | `CHURCH_ADMIN` | Gerencia API Keys (`smr_live_...`) com escopos por igreja |
@@ -201,11 +207,11 @@ semear-srv/
 
 ## 9. Backlog Futuro & Evolução do Produto
 
-### Onda 1 — Produtividade Financeira & Tesouraria
-- **Categorias customizadas & dinâmicas**: CRUD completo de categorias de Entrada e Saída por igreja, com flag `incide_dizimo_dos_dizimos` processada dinamicamente em formulários, filtros, gráficos e balancetes.
-- **Aprovação em lote (*Aprovar todos os pendentes*)**: confirmação em lote com resumo de quantidade e valor total antes de aprovar + `AuditLog`.
-- **Barra de pesquisa por nome do membro**: autocomplete pesquisável nos lançamentos manuais do ADM, filtros por membro e relatório individual consolidado.
-- **Balancete Anual + Dízimo dos Dízimos**: demonstrativo dos 12 meses (entradas, saídas, saldo acumulado, matriz por categoria), cálculo automático do percentual configurável de **Dízimo dos Dízimos** e exportação CSV/PDF para assembleias.
+### Onda 1 — Produtividade Financeira & Tesouraria *(Concluída)*
+- [x] **Categorias customizadas & dinâmicas**: CRUD completo de categorias de Entrada e Saída por igreja, com flag `subject_to_tithe_of_tithes` processada dinamicamente em formulários, filtros, gráficos e balancetes.
+- [x] **Aprovação em lote (*Aprovar todos os pendentes*)**: confirmação em lote com resumo de quantidade e valor total antes de aprovar + `AuditLog`.
+- [x] **Barra de pesquisa por nome do membro**: autocomplete pesquisável nos lançamentos manuais do ADM, filtros por membro e relatório individual consolidado.
+- [x] **Balancete Anual + Dízimo dos Dízimos**: demonstrativo dos 12 meses (entradas, saídas, saldo acumulado, matriz por categoria), cálculo automático do percentual configurável de **Dízimo dos Dízimos** e exportação CSV/PDF para assembleias.
 
 ### Onda 2 — Bot Global Único no WhatsApp + IA Conversacional
 - **Canal único multi-tenant**: um único número oficial do Semear no WhatsApp atendendo todas as igrejas (identificação automática da igreja pelo telefone E.164 do membro; lista interativa se pertencer a 2+ igrejas).

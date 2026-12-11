@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from fastapi import status
 from sqlalchemy import select
@@ -25,15 +26,16 @@ from app.modules.tenants.schemas import (
     UpdateChurchBrandingRequest,
 )
 
-DEFAULT_CATEGORIES: list[tuple[str, TransactionKind]] = [
-    ("Dízimo", TransactionKind.INCOME),
-    ("Oferta", TransactionKind.INCOME),
-    ("Missões", TransactionKind.INCOME),
-    ("Campanhas", TransactionKind.INCOME),
-    ("Aluguel", TransactionKind.EXPENSE),
-    ("Energia e Água", TransactionKind.EXPENSE),
-    ("Manutenção", TransactionKind.EXPENSE),
-    ("Ação Social", TransactionKind.EXPENSE),
+DEFAULT_CATEGORIES: list[tuple[str, TransactionKind, bool, int]] = [
+    ("Dízimo", TransactionKind.INCOME, True, 1),
+    ("Oferta", TransactionKind.INCOME, False, 2),
+    ("Missões", TransactionKind.INCOME, False, 3),
+    ("Campanhas", TransactionKind.INCOME, False, 4),
+    ("Dízimo dos Dízimos", TransactionKind.EXPENSE, False, 1),
+    ("Aluguel", TransactionKind.EXPENSE, False, 2),
+    ("Energia e Água", TransactionKind.EXPENSE, False, 3),
+    ("Manutenção", TransactionKind.EXPENSE, False, 4),
+    ("Ação Social", TransactionKind.EXPENSE, False, 5),
 ]
 
 
@@ -55,6 +57,8 @@ async def resolve_public_tenant_config(
             slug="semear",
             domain=domain,
             is_platform_default=True,
+            tithe_of_tithes_enabled=True,
+            tithe_of_tithes_rate=Decimal("10.00"),
             theme=TenantThemeSchema(
                 primary_color="#1E40AF",
                 secondary_color="#0F172A",
@@ -70,6 +74,8 @@ async def resolve_public_tenant_config(
         slug=tenant.slug,
         domain=domain,
         is_platform_default=False,
+        tithe_of_tithes_enabled=tenant.tithe_of_tithes_enabled,
+        tithe_of_tithes_rate=Decimal(tenant.tithe_of_tithes_rate).quantize(Decimal("0.01")),
         theme=TenantThemeSchema(
             primary_color=tenant.primary_color,
             secondary_color=tenant.secondary_color,
@@ -141,7 +147,7 @@ async def register_church(
     db.add(custom_domain)
 
     # Seed default financial categories for the new church
-    for cat_name, cat_kind in DEFAULT_CATEGORIES:
+    for cat_name, cat_kind, subject_tithe, sort_order in DEFAULT_CATEGORIES:
         db.add(
             Category(
                 tenant_id=tenant.id,
@@ -149,6 +155,8 @@ async def register_church(
                 kind=cat_kind,
                 is_system=True,
                 is_active=True,
+                subject_to_tithe_of_tithes=subject_tithe,
+                sort_order=sort_order,
             )
         )
 
@@ -246,6 +254,10 @@ async def update_church_branding(
         tenant.city = payload.city.strip() or None
     if payload.state is not None:
         tenant.state = payload.state.upper()
+    if payload.tithe_of_tithes_enabled is not None:
+        tenant.tithe_of_tithes_enabled = payload.tithe_of_tithes_enabled
+    if payload.tithe_of_tithes_rate is not None:
+        tenant.tithe_of_tithes_rate = payload.tithe_of_tithes_rate.quantize(Decimal("0.01"))
 
     await record_audit_log(
         db,
@@ -260,6 +272,8 @@ async def update_church_branding(
             "secondary_color": tenant.secondary_color,
             "accent_color": tenant.accent_color,
             "logo_url": tenant.logo_url,
+            "tithe_of_tithes_enabled": tenant.tithe_of_tithes_enabled,
+            "tithe_of_tithes_rate": str(tenant.tithe_of_tithes_rate),
         },
     )
     await db.commit()
@@ -271,6 +285,8 @@ async def update_church_branding(
         slug=tenant.slug,
         domain=request_domain,
         is_platform_default=False,
+        tithe_of_tithes_enabled=tenant.tithe_of_tithes_enabled,
+        tithe_of_tithes_rate=Decimal(tenant.tithe_of_tithes_rate).quantize(Decimal("0.01")),
         theme=TenantThemeSchema(
             primary_color=tenant.primary_color,
             secondary_color=tenant.secondary_color,

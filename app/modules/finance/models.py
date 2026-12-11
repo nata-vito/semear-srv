@@ -66,6 +66,18 @@ class Category(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     is_system: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    subject_to_tithe_of_tithes: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default="0",
+        nullable=False,
+    )
+    sort_order: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
 
 
 class Transaction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -192,6 +204,24 @@ class MonthlyClosing(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     total_income: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     total_expense: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     closing_balance: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    tithe_of_tithes_rate_snapshot: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2),
+        default=Decimal("10.00"),
+        server_default="10.00",
+        nullable=False,
+    )
+    tithe_of_tithes_base: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2),
+        default=Decimal("0.00"),
+        server_default="0.00",
+        nullable=False,
+    )
+    tithe_of_tithes_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2),
+        default=Decimal("0.00"),
+        server_default="0.00",
+        nullable=False,
+    )
     closed_by_user_id: Mapped[str] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"),
         nullable=False,
