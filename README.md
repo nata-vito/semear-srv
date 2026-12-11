@@ -1,0 +1,192 @@
+# Semear — Backend (`semear-srv`)
+
+API REST **multi-tenant (white-label)** para controle de **dízimos, ofertas, entradas, saídas e balancetes** de igrejas.  
+Construída com **Python + FastAPI + SQLAlchemy 2.0 (async) + Alembic**, organizada em módulos independentes (*Vertical Slices*, prontos para extração em microsserviços) e preparada para conectar com o frontend (`semear-fed`), **agentes de IA** e **bots de WhatsApp**.
+
+---
+
+## 1. Status Atual do Projeto
+
+- [x] **Fase 0 — Fundação & Infraestrutura**: FastAPI modular, 10 tabelas modeladas, migrations Alembic, Docker/Compose, testes isolados em memória (`pytest`) e lint (`ruff`).
+- [x] **Fase 1 — White-Label, Login Google & Tickets**:
+  - Cadastro de igrejas com domínio customizado, paleta de cores e categorias financeiras padrão.
+  - Resolução de tema white-label por domínio customizado (com cache TTL em memória).
+  - Autenticação real via **Google OAuth 2.0 (ID Token)** + modo simulado para dev local.
+  - Onboarding de primeiro acesso (cadastro de membro com WhatsApp E.164 + opção de solicitar acesso ADM).
+  - Painel de Tickets para `CHURCH_ADMIN` aprovar ou rejeitar solicitações de acesso ADM (com trilha de auditoria e isolamento multi-tenant).
+- [x] **Fase 2 — Portal do Membro**: lançamento de dízimos/ofertas com comprovante obrigatório (JPG/PNG/WEBP/PDF até 5 MB), idempotência, download protegido, histórico filtrável e evolução mês a mês.
+- [x] **Fase 3 — Gestão Financeira ADM**: conferência de entradas, lançamento manual vinculado a membro específico ou anônimo, controle de saídas, balancete mensal com fechamento/trava, exportação CSV e evolução mês a mês da igreja.
+
+---
+
+## 2. Pré-requisitos
+
+- **Python 3.11+** (`python --version`)
+- **Git**
+- *(Opcional)* **Docker Desktop** — para rodar PostgreSQL e MinIO localmente. Para desenvolvimento rápido, o projeto já funciona **sem Docker** usando SQLite async (`semear_dev.db`).
+
+---
+
+## 3. Como rodar localmente (passo a passo)
+
+Abra o terminal na pasta `semear-srv`:
+
+### Passo 1: Criar e ativar o ambiente virtual (`.venv`)
+**Windows (PowerShell):**
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+> Se o PowerShell bloquear o script, rode uma vez `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` ou use `.\.venv\Scripts\python.exe` diretamente.
+
+**Linux / macOS:**
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+### Passo 2: Instalar dependências
+```powershell
+pip install -e ".[dev]"
+```
+
+### Passo 3: Configurar `.env`
+```powershell
+Copy-Item .env.example .env
+```
+- **Banco local**: já vem configurado com `sqlite+aiosqlite:///./semear_dev.db`.
+- **Google Login real**: preencha `GOOGLE_CLIENT_ID="seu-id.apps.googleusercontent.com"` (gerado no Google Cloud Console → *Google Auth Platform → Clientes*).
+
+### Passo 4: Aplicar migrations no banco
+```powershell
+alembic upgrade head
+```
+
+### Passo 5: Subir o servidor
+```powershell
+python run.py
+```
+
+Acesse:
+- **Swagger (OpenAPI interativo)**: `http://127.0.0.1:8000/docs`
+- **Healthcheck**: `http://127.0.0.1:8000/api/v1/health`
+
+---
+
+## 4. Endpoints já implementados (v1)
+
+| Módulo | Método & Rota | Acesso | O que faz |
+|---|---|---|---|
+| **Health** | `GET /api/v1/health` | Público | Verifica se a API está no ar |
+| **Tenants** | `GET /api/v1/tenants/public/config` | Público | Resolve nome, logo e cores white-label pelo domínio (`X-Tenant-Domain` / `Origin` / `Host`) |
+| **Tenants** | `POST /api/v1/tenants/register` | Público | Cadastra nova igreja, domínio customizado, categorias padrão e primeiro `CHURCH_ADMIN` |
+| **Tenants** | `GET /api/v1/tenants` | Público | Lista igrejas ativas cadastradas |
+| **Auth** | `POST /api/v1/auth/google` | Público (por igreja) | Valida Google `id_token`, cria sessão JWT (`HttpOnly` cookie + Bearer) e detecta 1º acesso |
+| **Auth** | `POST /api/v1/auth/dev-google` | Dev apenas | Simula login Google em ambiente local sem credenciais |
+| **Auth** | `POST /api/v1/auth/refresh` | Cookie Refresh | Renova silenciosamente o access token usando o cookie `HttpOnly` de 14 dias |
+| **Auth** | `POST /api/v1/auth/onboarding` | Autenticado | Salva nome, WhatsApp (E.164), congregação e abre ticket ADM se solicitado |
+| **Auth** | `GET /api/v1/auth/me` | Autenticado | Retorna dados do usuário, perfil (`MEMBER` / `CHURCH_ADMIN`) e último ticket ADM |
+| **Auth** | `POST /api/v1/auth/logout` | Autenticado | Remove cookies de sessão (`access` e `refresh`) |
+| **Tickets** | `POST /api/v1/tickets` | `MEMBER` | Solicita acesso ADM após o onboarding (ou reenvia após rejeição) |
+| **Tickets** | `GET /api/v1/tickets` | `CHURCH_ADMIN` | Lista tickets de solicitação ADM da igreja (filtro opcional `?status=PENDING\|APPROVED\|REJECTED`) |
+| **Tickets** | `POST /api/v1/tickets/{ticket_id}/review` | `CHURCH_ADMIN` | Aprova (promove para `CHURCH_ADMIN`) ou rejeita ticket + grava `AuditLog` |
+| **Finance** | `GET /api/v1/finance/categories` | Autenticado | Lista categorias ativas da igreja (`?kind=INCOME\|EXPENSE`) |
+| **Finance** | `POST /api/v1/finance/contributions` | Autenticado | Membro registra dízimo/oferta (`multipart/form-data`, comprovante obrigatório + `Idempotency-Key`) |
+| **Finance** | `GET /api/v1/finance/contributions/me` | Autenticado | Histórico do próprio membro (`?year=&month=&status=`) |
+| **Finance** | `GET /api/v1/finance/contributions/me/evolution` | Autenticado | Resumo anual e série mês a mês (12 meses) do membro |
+| **Finance** | `GET /api/v1/finance/attachments/{id}/download` | Dono ou ADM | Visualiza/baixa comprovante com controle estrito de privacidade |
+| **Finance ADM** | `GET /api/v1/finance/admin/members` | `CHURCH_ADMIN` | Lista membros ativos da igreja (para vincular lançamentos manuais) |
+| **Finance ADM** | `POST /api/v1/finance/admin/categories` | `CHURCH_ADMIN` | Cria categoria customizada (`INCOME` ou `EXPENSE`) |
+| **Finance ADM** | `GET / POST /api/v1/finance/admin/inflows` | `CHURCH_ADMIN` | Lista entradas / registra entrada manual (vinculada a membro específico ou anônima) |
+| **Finance ADM** | `POST /api/v1/finance/admin/inflows/{id}/review` | `CHURCH_ADMIN` | Confirma ou rejeita lançamento pendente de membro |
+| **Finance ADM** | `GET / POST /api/v1/finance/admin/outflows` | `CHURCH_ADMIN` | Lista e registra saídas/despesas da igreja (nota fiscal opcional) |
+| **Finance ADM** | `GET /api/v1/finance/admin/balance-sheet` | `CHURCH_ADMIN` | Balancete mensal consolidado (Saldo Anterior + Entradas - Saídas = Saldo Final) |
+| **Finance ADM** | `POST /api/v1/finance/admin/balance-sheet/close` | `CHURCH_ADMIN` | Fecha balancete do mês (trava lançamentos retroativos) |
+| **Finance ADM** | `GET /api/v1/finance/admin/balance-sheet/export` | `CHURCH_ADMIN` | Exporta balancete em CSV (compatível com Excel) |
+| **Finance ADM** | `GET /api/v1/finance/admin/evolution` | `CHURCH_ADMIN` | Evolução mês a mês da igreja (Entradas × Saídas × Saldo) |
+
+---
+
+## 5. Estrutura de Pastas (Modular / Pronta para Microsserviços)
+
+Cada domínio vive isolado em `app/modules/<domínio>/`. Adicionar uma nova feature **não altera nem quebra features existentes**, e qualquer módulo pode ser extraído para um **microsserviço independente** no futuro.
+
+```text
+semear-srv/
+├── app/
+│   ├── main.py                  # Factory FastAPI (CORS, exception handlers, registry)
+│   ├── core/                    # ÚNICA pasta de infraestrutura transversal
+│   │   ├── config.py            # Leitura tipada do .env (Pydantic Settings)
+│   │   ├── database.py          # Engine async SQLAlchemy 2.0 + get_db()
+│   │   ├── deps.py              # Dependências: get_current_tenant, get_current_user, require_church_admin
+│   │   ├── models_base.py       # UUIDPrimaryKeyMixin, TimestampMixin
+│   │   ├── security.py          # Criação e validação de tokens JWT
+│   │   ├── tenant.py            # Extração de domínio + cache TTL em memória
+│   │   ├── exceptions.py        # DomainException padronizada ({ code, message, hint })
+│   │   ├── events.py            # EventBus desacoplado entre módulos
+│   │   └── storage/             # StorageProvider (local em dev, S3/R2/Supabase em prod)
+│   └── modules/                 # Vertical Slices 100% autocontidos
+│       ├── registry.py          # Registro central de routers e models (Alembic)
+│       ├── health/              # router.py, schemas.py
+│       ├── tenants/             # models.py, repository.py, schemas.py, service.py, router.py
+│       ├── identity/            # models.py, repository.py, schemas.py, service.py, router.py
+│       ├── tickets/             # models.py, repository.py, schemas.py, service.py, router.py
+│       ├── finance/             # models.py (Categories, Transactions, Attachments, MonthlyClosings)
+│       └── audit/               # models.py, service.py (AuditLog imutável)
+├── alembic/
+│   ├── env.py                   # Carrega todos os models via app/modules/registry.py
+│   └── versions/                # Migrations versionadas (initial_schema + integration_api_keys)
+├── tests/
+│   ├── conftest.py              # Banco SQLite em memória isolado por teste (não toca semear_dev.db)
+│   ├── test_health.py           # Testes de healthcheck e fallback white-label
+│   └── test_phase1_flows.py     # Testes E2E da Fase 1 + isolamento multi-tenant
+├── run.py                       # Atalho `python run.py`
+├── Dockerfile                   # Imagem pronta para Render / Koyeb / Fly (Free Tier)
+└── docker-compose.yml           # PostgreSQL + MinIO + API
+```
+
+---
+
+## 6. Guia Rápido para Devs Júnior
+
+### Adicionar uma nova feature sem quebrar nada
+1. Crie `app/modules/<minha_feature>/` com:
+   - `models.py` (se tiver tabelas próprias)
+   - `repository.py` (queries SQLAlchemy isoladas — **sempre filtrando por `tenant_id`**)
+   - `schemas.py` (contratos Pydantic V2 com `Field(description=...)`)
+   - `service.py` (regras de negócio reutilizáveis por Web, Agentes e WhatsApp)
+   - `router.py` (endpoints FastAPI com `operation_id` e `summary`)
+2. Registre o router (e os models, se houver) em `app/modules/registry.py`.
+3. Para comunicar com outro módulo sem acoplamento, publique eventos no `event_bus` (`app/core/events.py`).
+4. Escreva testes em `tests/test_<minha_feature>.py` usando a fixture `client`.
+
+### Alterar ou criar uma tabela no banco
+1. Edite `app/modules/<modulo>/models.py`.
+2. Gere e aplique a migration:
+   ```powershell
+   alembic revision --autogenerate -m "descricao_da_mudanca"
+   alembic upgrade head
+   ```
+
+---
+
+## 7. Comandos Úteis
+
+| O que faz | Comando |
+|---|---|
+| Subir API em dev (hot reload) | `python run.py` |
+| Rodar testes automatizados | `pytest -v` |
+| Checar lint/estilo | `ruff check app tests` |
+| Corrigir lint automaticamente | `ruff check --fix app tests` |
+| Verificar se há drift entre models e migrations | `alembic check` |
+| Aplicar migrations | `alembic upgrade head` |
+| Subir tudo via Docker | `docker compose up --build` |
+
+---
+
+## 8. Troubleshooting
+
+- **`ModuleNotFoundError`**: ative o `.venv` ou rode `.\.venv\Scripts\python.exe run.py`.
+- **`TENANT_NOT_FOUND` (404)**: envie o header `X-Tenant-Domain` com o domínio customizado de uma igreja cadastrada em `POST /api/v1/tenants/register`.
+- **Erro de CORS**: confirme que `http://localhost:5173` está em `CORS_ORIGINS` no `.env`.
+- **Resetar banco local (SQLite)**: apague `semear_dev.db` e rode `alembic upgrade head`.

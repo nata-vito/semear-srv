@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Semear local dev database & uploads
+*.db
+*.sqlite3
+storage_uploads/

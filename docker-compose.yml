@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: semear-postgres
+    environment:
+      POSTGRES_USER: semear
+      POSTGRES_PASSWORD: semear_dev_password
+      POSTGRES_DB: semear
+    ports:
+      - "5432:5432"
+    volumes:
+      - semear_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U semear -d semear"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    container_name: semear-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: semear_minio
+      MINIO_ROOT_PASSWORD: semear_minio_password
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - semear_minio:/data
+
+  api:
+    build: .
+    container_name: semear-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql+psycopg://semear:semear_dev_password@postgres:5432/semear
+      STORAGE_BACKEND: s3
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_BUCKET_NAME: semear-receipts
+      S3_ACCESS_KEY_ID: semear_minio
+      S3_SECRET_ACCESS_KEY: semear_minio_password
+      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+    ports:
+      - "8000:8000"
+
+volumes:
+  semear_pgdata:
+  semear_minio:
