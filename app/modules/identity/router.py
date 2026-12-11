@@ -12,6 +12,7 @@ from app.core.deps import (
     get_current_tenant,
     get_current_user,
 )
+from app.core.logging import emit_log
 from app.core.security import create_refresh_token
 from app.modules.identity.models import TenantMembership, User
 from app.modules.identity.schemas import (
@@ -34,23 +35,29 @@ from app.modules.tenants.models import Tenant
 router = APIRouter(prefix="/auth", tags=["Authentication & Onboarding"])
 
 
-def _set_auth_cookies(response: Response, access_token: str, user_id: str) -> None:
+def _set_auth_cookies(
+    response: Response,
+    access_token: str,
+    user_id: str,
+    tenant_id: str,
+) -> None:
     settings = get_settings()
-    secure = settings.APP_ENV == "production"
+    secure = settings.cookie_secure
+    samesite = settings.effective_cookie_samesite
     response.set_cookie(
         key=ACCESS_COOKIE_NAME,
         value=access_token,
         httponly=True,
-        samesite="lax",
+        samesite=samesite,
         secure=secure,
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
-    refresh_token = create_refresh_token(subject=user_id)
+    refresh_token = create_refresh_token(subject=user_id, tenant_id=tenant_id)
     response.set_cookie(
         key=REFRESH_COOKIE_NAME,
         value=refresh_token,
         httponly=True,
-        samesite="lax",
+        samesite=samesite,
         secure=secure,
         path=f"{settings.API_V1_PREFIX}/auth",
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
@@ -82,7 +89,16 @@ async def google_login_endpoint(
         full_name=profile["name"],
         avatar_url=profile.get("picture"),
     )
-    _set_auth_cookies(response, result.access_token, result.session.user_id)
+    _set_auth_cookies(response, result.access_token, result.session.user_id, tenant.id)
+    emit_log(
+        "auth.login",
+        category="auth",
+        provider="google",
+        tenant_id=tenant.id,
+        user_id=result.session.user_id,
+        role=result.session.role,
+        is_first_access=result.session.is_first_access,
+    )
     return result
 
 
@@ -100,7 +116,16 @@ async def dev_google_login_endpoint(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> AuthTokenResponse:
     result = await dev_google_login(db=db, tenant=tenant, payload=payload)
-    _set_auth_cookies(response, result.access_token, result.session.user_id)
+    _set_auth_cookies(response, result.access_token, result.session.user_id, tenant.id)
+    emit_log(
+        "auth.login",
+        category="auth",
+        provider="dev-google",
+        tenant_id=tenant.id,
+        user_id=result.session.user_id,
+        role=result.session.role,
+        is_first_access=result.session.is_first_access,
+    )
     return result
 
 
@@ -122,7 +147,14 @@ async def refresh_session_endpoint(
         tenant=tenant,
         refresh_token=refresh_token,
     )
-    _set_auth_cookies(response, result.access_token, result.session.user_id)
+    _set_auth_cookies(response, result.access_token, result.session.user_id, tenant.id)
+    emit_log(
+        "auth.refresh",
+        category="auth",
+        tenant_id=tenant.id,
+        user_id=result.session.user_id,
+        role=result.session.role,
+    )
     return result
 
 
@@ -179,6 +211,16 @@ async def get_me_endpoint(
 )
 async def logout_endpoint(response: Response) -> dict[str, str]:
     settings = get_settings()
-    response.delete_cookie(key=ACCESS_COOKIE_NAME)
-    response.delete_cookie(key=REFRESH_COOKIE_NAME, path=f"{settings.API_V1_PREFIX}/auth")
+    response.delete_cookie(
+        key=ACCESS_COOKIE_NAME,
+        samesite=settings.effective_cookie_samesite,
+        secure=settings.cookie_secure,
+    )
+    response.delete_cookie(
+        key=REFRESH_COOKIE_NAME,
+        path=f"{settings.API_V1_PREFIX}/auth",
+        samesite=settings.effective_cookie_samesite,
+        secure=settings.cookie_secure,
+    )
+    emit_log("auth.logout", category="auth")
     return {"status": "logged_out"}

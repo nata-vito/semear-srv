@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.exceptions import DomainException, TenantNotFoundException
+from app.core.logging import emit_log, set_log_context
 from app.core.security import decode_token
 from app.core.tenant import extract_request_domain
 from app.modules.identity.models import TenantMembership, TenantRole, User
@@ -40,6 +41,7 @@ async def get_current_tenant(
     tenant = await repo.get_active_by_verified_domain(domain)
     if tenant is None:
         raise TenantNotFoundException(domain)
+    set_log_context(tenant_id=tenant.id)
     return tenant
 
 
@@ -75,6 +77,8 @@ async def get_current_user(
             hint="Realize o login novamente para renovar sua sessão.",
         ) from exc
 
+    request.state.access_token_payload = payload
+
     result = await db.execute(select(User).where(User.id == user_id, User.is_active.is_(True)))
     user = result.scalar_one_or_none()
     if user is None:
@@ -83,14 +87,33 @@ async def get_current_user(
             code="USER_NOT_FOUND",
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
+    set_log_context(user_id=user.id)
     return user
 
 
 async def get_current_membership(
+    request: Request,
     tenant: Annotated[Tenant, Depends(get_current_tenant)],
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> TenantMembership:
+    payload = getattr(request.state, "access_token_payload", None) or {}
+    token_tenant_id = payload.get("tenant_id")
+    if token_tenant_id and token_tenant_id != tenant.id:
+        emit_log(
+            "auth.token_mismatch",
+            level="WARNING",
+            category="auth",
+            token_tenant_id=token_tenant_id,
+            target_tenant_id=tenant.id,
+        )
+        raise DomainException(
+            message="Token de sessão não pertence a esta igreja.",
+            code="TENANT_TOKEN_MISMATCH",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            hint="Realize login novamente no domínio da sua igreja.",
+        )
+
     stmt = select(TenantMembership).where(
         TenantMembership.tenant_id == tenant.id,
         TenantMembership.user_id == user.id,
@@ -105,6 +128,7 @@ async def get_current_membership(
             status_code=status.HTTP_403_FORBIDDEN,
             hint="Acesse o login pelo domínio da sua igreja para criar seu cadastro.",
         )
+    set_log_context(role=membership.role.value)
     return membership
 
 

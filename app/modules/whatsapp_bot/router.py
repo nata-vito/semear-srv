@@ -16,6 +16,7 @@ from app.core.deps import (
     require_church_admin,
 )
 from app.core.exceptions import DomainException
+from app.core.logging import emit_log, mask_phone
 from app.modules.identity.models import TenantMembership
 from app.modules.tenants.models import Tenant
 from app.modules.whatsapp_bot.engine import generate_proactive_summary, process_inbound_event
@@ -36,6 +37,15 @@ from app.modules.whatsapp_bot.schemas import (
 )
 
 router = APIRouter(prefix="/whatsapp", tags=["WhatsApp Global Bot"])
+
+
+def _ensure_simulator_enabled() -> None:
+    if get_settings().APP_ENV.strip().lower() not in ("development", "test"):
+        raise DomainException(
+            message="O simulador do WhatsApp está desabilitado neste ambiente.",
+            code="SIMULATOR_DISABLED",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
 
 
 async def _ensure_simulator_phone_allowed_for_tenant(
@@ -87,7 +97,12 @@ async def receive_webhook_endpoint(
 ) -> dict:
     raw_body = await request.body()
     settings = get_settings()
-    if not verify_meta_signature(raw_body, x_hub_signature_256, settings.WHATSAPP_APP_SECRET):
+    if not verify_meta_signature(
+        raw_body,
+        x_hub_signature_256,
+        settings.WHATSAPP_APP_SECRET,
+        app_env=settings.APP_ENV,
+    ):
         raise DomainException(
             message="Assinatura Meta Cloud API inválida.",
             code="WHATSAPP_SIGNATURE_INVALID",
@@ -102,6 +117,7 @@ async def receive_webhook_endpoint(
         for reply in turn.replies:
             await send_meta_reply(turn.phone_e164, reply)
         processed += 1
+    emit_log("whatsapp.webhook.received", category="whatsapp", events_processed=processed)
     return {"status": "ok", "processed": processed}
 
 
@@ -201,6 +217,7 @@ async def whatsapp_simulator_message_endpoint(
     audio_transcript: Annotated[str | None, Form()] = None,
     media: Annotated[UploadFile | None, File()] = None,
 ) -> SimulatorTurnResponse:
+    _ensure_simulator_enabled()
     phone_e164 = normalize_phone_e164(sender_phone)
     if not phone_e164:
         raise DomainException(
@@ -242,7 +259,18 @@ async def whatsapp_simulator_message_endpoint(
         media=inbound_media,
         audio_transcript=audio_transcript,
     )
-    return await process_inbound_event(db, event)
+    turn = await process_inbound_event(db, event)
+    emit_log(
+        "whatsapp.simulator.turn",
+        category="whatsapp",
+        phone_masked=mask_phone(turn.phone_e164),
+        message_type=msg_type,
+        session_state=turn.session_state,
+        resolved_tenant_id=turn.resolved_tenant_id,
+        created_transaction_id=turn.created_transaction_id,
+        replies_count=len(turn.replies),
+    )
+    return turn
 
 
 @router.post(
@@ -256,6 +284,7 @@ async def whatsapp_simulator_reset_endpoint(
     db: Annotated[AsyncSession, Depends(get_db)],
     sender_phone: Annotated[str, Form()],
 ) -> dict:
+    _ensure_simulator_enabled()
     phone_e164 = normalize_phone_e164(sender_phone)
     if not phone_e164:
         raise DomainException(

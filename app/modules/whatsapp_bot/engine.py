@@ -217,6 +217,8 @@ async def _commit_and_finalize(
 async def process_inbound_event(
     db: AsyncSession,
     event: InboundEvent,
+    *,
+    forced_tenant_id: str | None = None,
 ) -> SimulatorTurnResponse:
     repo = WhatsAppBotRepository(db)
     phone_e164 = normalize_phone_e164(event.sender_phone)
@@ -283,6 +285,12 @@ async def process_inbound_event(
 
     # 2. Global Multi-Tenant Resolution by E.164 Phone
     memberships = await repo.find_memberships_by_phone(phone_e164)
+    if forced_tenant_id is not None:
+        memberships = [item for item in memberships if item[2].id == forced_tenant_id]
+        if session.active_tenant_id and session.active_tenant_id != forced_tenant_id:
+            session.active_tenant_id = forced_tenant_id
+            session.state = SessionState.IDLE
+            session.context_data = {}
     if not memberships:
         session.active_tenant_id = None
         session.state = SessionState.IDLE
@@ -311,6 +319,12 @@ async def process_inbound_event(
     switched_tenant_just_now = False
     if event.action_id and event.action_id.startswith("tenant:"):
         chosen_tenant_id = event.action_id.split(":", 1)[1]
+        if forced_tenant_id is not None and chosen_tenant_id != forced_tenant_id:
+            raise DomainException(
+                message="Troca de igreja não permitida no modo isolado.",
+                code="SIMULATOR_CROSS_TENANT_FORBIDDEN",
+                status_code=403,
+            )
         if chosen_tenant_id in membership_by_tenant:
             session.active_tenant_id = chosen_tenant_id
             session.state = SessionState.IDLE

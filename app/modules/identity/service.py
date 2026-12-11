@@ -292,6 +292,14 @@ async def refresh_access_session(
             status_code=status.HTTP_401_UNAUTHORIZED,
         ) from exc
 
+    token_tenant_id = payload.get("tenant_id")
+    if token_tenant_id and token_tenant_id != tenant.id:
+        raise DomainException(
+            message="Refresh token pertence a outra igreja.",
+            code="TENANT_TOKEN_MISMATCH",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
     user_res = await db.execute(select(User).where(User.id == user_id, User.is_active.is_(True)))
     user = user_res.scalar_one_or_none()
     if user is None:

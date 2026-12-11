@@ -30,10 +30,16 @@ class InboundEvent:
     audio_transcript: str | None = None
 
 
-def verify_meta_signature(raw_body: bytes, signature_header: str | None, app_secret: str) -> bool:
-    """Validate X-Hub-Signature-256 sent by Meta Cloud API webhooks."""
+def verify_meta_signature(
+    raw_body: bytes,
+    signature_header: str | None,
+    app_secret: str,
+    *,
+    app_env: str = "development",
+) -> bool:
+    """Validate X-Hub-Signature-256 sent by Meta Cloud API webhooks (fail-closed outside dev/test)."""
     if not app_secret:
-        return True
+        return app_env.strip().lower() in ("development", "test")
     if not signature_header or not signature_header.startswith("sha256="):
         return False
     expected = "sha256=" + hmac.new(
