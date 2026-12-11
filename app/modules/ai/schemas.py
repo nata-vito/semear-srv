@@ -1,7 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ReceiptExtractionResponse(BaseModel):
@@ -12,4 +12,13 @@ class ReceiptExtractionResponse(BaseModel):
     category_name: str | None = None
     confidence: float = 0.0
     provider: str
+    model: str | None = None
     notes: str | None = None
+
+
+class AIStatusResponse(BaseModel):
+    enabled: bool
+    provider: str
+    model: str | None = None
+    configured: bool
+    supported_providers: list[str] = Field(default_factory=list)

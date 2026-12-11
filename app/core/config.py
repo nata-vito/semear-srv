@@ -41,11 +41,13 @@ class Settings(BaseSettings):
     S3_SECRET_ACCESS_KEY: str = ""
     S3_REGION: str = "auto"
 
-    # AI (Vision / Heuristic OCR Receipt Extraction)
+    # AI (Provider-agnostic Vision / Heuristic OCR Receipt Extraction)
     AI_ENABLED: bool = False
-    AI_PROVIDER: str = "heuristic"  # "heuristic" | "gemini" | "noop"
+    AI_PROVIDER: str = "heuristic"  # "heuristic" | "openai" | "claude" | "gemini" | "openai_compatible"
     AI_API_KEY: str = ""
-    AI_MODEL: str = "gemini-2.0-flash"
+    AI_MODEL: str = ""  # Empty = provider default (gpt-4o-mini, claude-3-5-haiku-latest, gemini-2.0-flash)
+    AI_BASE_URL: str = ""  # Optional custom endpoint (OpenRouter, Groq, Ollama, proxy)
+    AI_TIMEOUT_SECONDS: float = 25.0
 
     # WhatsApp Global Bot (Meta Cloud API; simulator works when token/phone_id are blank)
     WHATSAPP_VERIFY_TOKEN: str = "semear-whatsapp-verify-dev"

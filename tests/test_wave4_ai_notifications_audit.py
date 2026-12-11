@@ -159,3 +159,202 @@ async def test_wave4_notifications_audit_logs_and_ai_receipt_extraction(client, 
         assert "Confirmar Lançamento" in wa_data["replies"][0]["text"]
     finally:
         settings.AI_ENABLED = prev_ai
+
+
+@pytest.mark.asyncio
+async def test_ai_extractors_support_openai_claude_gemini_and_fallback(client, monkeypatch):
+    import httpx
+
+    settings = get_settings()
+    saved = {
+        "AI_ENABLED": settings.AI_ENABLED,
+        "AI_PROVIDER": settings.AI_PROVIDER,
+        "AI_API_KEY": settings.AI_API_KEY,
+        "AI_MODEL": settings.AI_MODEL,
+        "AI_BASE_URL": settings.AI_BASE_URL,
+    }
+
+    domain = "ai-multi.wave4.org.br"
+    reg = await client.post(
+        "/api/v1/tenants/register",
+        json={
+            "name": "Igreja Multi IA",
+            "slug": "igreja-multi-ia",
+            "custom_domain": domain,
+            "initial_admin_email": "adm@multi-ia.org.br",
+            "initial_admin_name": "Pastor IA",
+        },
+    )
+    assert reg.status_code == 201
+    login = await client.post(
+        "/api/v1/auth/dev-google",
+        headers={"X-Tenant-Domain": domain},
+        json={"email": "adm@multi-ia.org.br", "full_name": "Pastor IA"},
+    )
+    headers = {
+        "X-Tenant-Domain": domain,
+        "Authorization": f"Bearer {login.json()['access_token']}",
+    }
+
+    captured_calls: list[dict] = []
+
+    class _FakeResponse:
+        def __init__(self, status_code: int, payload: dict) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                req = httpx.Request("POST", "https://mock.local")
+                resp = httpx.Response(self.status_code, request=req)
+                raise httpx.HTTPStatusError("mock error", request=req, response=resp)
+
+        def json(self) -> dict:
+            return self._payload
+
+    orig_post = httpx.AsyncClient.post
+
+    async def fake_post(self, url: str, *, headers=None, json=None, **kwargs):
+        if not str(url).startswith("https://"):
+            return await orig_post(self, url, headers=headers, json=json, **kwargs)
+        captured_calls.append({"url": url, "headers": headers or {}, "json": json or {}})
+        model_json = (
+            '```json\n{"amount": "450,75", "competence_date": "2026-12-10", '
+            '"payment_method": "pix", "category_name": "Dízimo", "confidence": 0.94}\n```'
+        )
+        if "chat/completions" in url:
+            return _FakeResponse(
+                200,
+                {"choices": [{"message": {"content": model_json}}]},
+            )
+        if "/v1/messages" in url:
+            return _FakeResponse(
+                200,
+                {"content": [{"type": "text", "text": model_json}]},
+            )
+        if ":generateContent" in url:
+            return _FakeResponse(
+                200,
+                {"candidates": [{"content": {"parts": [{"text": model_json}]}}]},
+            )
+        return _FakeResponse(500, {})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    pdf_bytes = b"%PDF-1.4\n1 0 obj\n(COMPROVANTE PIX DIZIMO R$ 120,00 11/12/2026)\nendobj\n%%EOF"
+
+    try:
+        # 1. OpenAI (default gpt-4o-mini + PNG image_url)
+        settings.AI_ENABLED = True
+        settings.AI_PROVIDER = "openai"
+        settings.AI_API_KEY = "sk-test-openai-secret"
+        settings.AI_MODEL = ""
+        settings.AI_BASE_URL = ""
+
+        st_openai = await client.get("/api/v1/ai/status", headers=headers)
+        assert st_openai.status_code == 200
+        assert st_openai.json()["provider"] == "openai"
+        assert st_openai.json()["model"] == "gpt-4o-mini"
+        assert st_openai.json()["configured"] is True
+        assert "openai" in st_openai.json()["supported_providers"]
+        assert "claude" in st_openai.json()["supported_providers"]
+        assert "gemini" in st_openai.json()["supported_providers"]
+        assert "sk-test-openai-secret" not in st_openai.text
+
+        res_openai_img = await client.post(
+            "/api/v1/ai/extract-receipt",
+            headers=headers,
+            files={"receipt": ("pix.png", PNG_BYTES, "image/png")},
+        )
+        assert res_openai_img.status_code == 200
+        data_openai = res_openai_img.json()
+        assert data_openai["provider"] == "openai"
+        assert data_openai["model"] == "gpt-4o-mini"
+        assert data_openai["amount"] == "450.75"
+        assert data_openai["payment_method"] == "PIX"
+        assert data_openai["category_name"] == "Dízimo"
+        assert captured_calls[-1]["url"] == "https://api.openai.com/v1/chat/completions"
+        assert captured_calls[-1]["headers"]["Authorization"] == "Bearer sk-test-openai-secret"
+        assert captured_calls[-1]["json"]["messages"][0]["content"][1]["type"] == "image_url"
+
+        # OpenAI with PDF + custom base_url / model (openai_compatible)
+        settings.AI_PROVIDER = "openai_compatible"
+        settings.AI_BASE_URL = "https://openrouter.ai/api/v1/"
+        settings.AI_MODEL = "openai/gpt-4.1-mini"
+        res_compat_pdf = await client.post(
+            "/api/v1/ai/extract-receipt",
+            headers=headers,
+            files={"receipt": ("comprovante.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert res_compat_pdf.status_code == 200
+        assert res_compat_pdf.json()["provider"] == "openai_compatible"
+        assert res_compat_pdf.json()["model"] == "openai/gpt-4.1-mini"
+        assert captured_calls[-1]["url"] == "https://openrouter.ai/api/v1/chat/completions"
+        assert captured_calls[-1]["json"]["messages"][0]["content"][1]["type"] == "file"
+
+        # 2. Claude (Anthropic alias) with image & PDF
+        settings.AI_PROVIDER = "anthropic"
+        settings.AI_API_KEY = "sk-ant-test"
+        settings.AI_MODEL = ""
+        settings.AI_BASE_URL = ""
+
+        res_claude_img = await client.post(
+            "/api/v1/ai/extract-receipt",
+            headers=headers,
+            files={"receipt": ("foto.png", PNG_BYTES, "image/png")},
+        )
+        assert res_claude_img.status_code == 200
+        assert res_claude_img.json()["provider"] == "claude"
+        assert res_claude_img.json()["model"] == "claude-3-5-haiku-latest"
+        assert captured_calls[-1]["url"] == "https://api.anthropic.com/v1/messages"
+        assert captured_calls[-1]["headers"]["x-api-key"] == "sk-ant-test"
+        assert captured_calls[-1]["headers"]["anthropic-version"] == "2023-06-01"
+        assert captured_calls[-1]["json"]["messages"][0]["content"][0]["type"] == "image"
+
+        res_claude_pdf = await client.post(
+            "/api/v1/ai/extract-receipt",
+            headers=headers,
+            files={"receipt": ("doc.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert res_claude_pdf.status_code == 200
+        assert captured_calls[-1]["json"]["messages"][0]["content"][0]["type"] == "document"
+
+        # 3. Gemini with x-goog-api-key header (not in URL)
+        settings.AI_PROVIDER = "gemini"
+        settings.AI_API_KEY = "AIza-test-key"
+        settings.AI_MODEL = ""
+        res_gemini = await client.post(
+            "/api/v1/ai/extract-receipt",
+            headers=headers,
+            files={"receipt": ("pix.png", PNG_BYTES, "image/png")},
+        )
+        assert res_gemini.status_code == 200
+        assert res_gemini.json()["provider"] == "gemini"
+        assert res_gemini.json()["model"] == "gemini-2.0-flash"
+        assert "AIza-test-key" not in captured_calls[-1]["url"]
+        assert captured_calls[-1]["headers"]["x-goog-api-key"] == "AIza-test-key"
+
+        # 4. Fallback to heuristic on HTTP error
+        async def failing_post(self, url: str, *, headers=None, json=None, **kwargs):
+            if not str(url).startswith("https://"):
+                return await orig_post(self, url, headers=headers, json=json, **kwargs)
+            return _FakeResponse(500, {})
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", failing_post)
+        res_fallback = await client.post(
+            "/api/v1/ai/extract-receipt",
+            headers=headers,
+            files={"receipt": ("pix_dizimo_120_00.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert res_fallback.status_code == 200
+        assert res_fallback.json()["provider"] == "heuristic"
+        assert res_fallback.json()["amount"] == "120.00"
+
+        # 5. Blank AI_API_KEY reports configured=False and falls back to heuristic
+        settings.AI_PROVIDER = "openai"
+        settings.AI_API_KEY = ""
+        st_unconf = await client.get("/api/v1/ai/status", headers=headers)
+        assert st_unconf.status_code == 200
+        assert st_unconf.json()["configured"] is False
+    finally:
+        for k, v in saved.items():
+            setattr(settings, k, v)
