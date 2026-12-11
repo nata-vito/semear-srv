@@ -20,6 +20,7 @@ Construída com **Python + FastAPI + SQLAlchemy 2.0 (async) + Alembic**, organiz
 - [x] **Onda 1 — Produtividade Financeira & Tesouraria**: categorias customizadas dinâmicas (CRUD + soft-delete + flag `subject_to_tithe_of_tithes`), aprovação em lote de pendentes (`/admin/inflows/review-batch`), busca por nome de membro + relatório individual (`/admin/members/{id}/report`), balancete anual consolidado (`/admin/balance-sheet/annual`) e cálculo configurável de **Dízimo dos Dízimos** com repasse em 1 clique e snapshot imutável ao fechar mês.
 - [x] **Onda 2 — Bot Global Único no WhatsApp + IA Conversacional**: número único multi-tenant por telefone E.164 (com seletor interativo para usuários em 2+ igrejas), fluxo *Photo-First* com fila para rajada de comprovantes, NLU PT-BR (texto + áudio simulado + hook `AudioTranscriber`), botão imediato de **[↩️ Desfazer]**, cofre de notas fiscais/saídas e lançamento para membro pelo ADM, resumo financeiro proativo e webhook oficial Meta Cloud API (`/api/v1/whatsapp/webhook`) + simulador local (`/api/v1/whatsapp/simulator/*`).
 - [x] **Onda 3 — Governança Financeira & Escala**: estorno auditado (`POST /finance/admin/transactions/{id}/reverse`), gestão de membros e permissões (`PATCH /finance/admin/members/{id}` com trava do último ADM), recibo consolidado anual (`GET /contributions/me/annual-receipt` e `/admin/members/{id}/annual-receipt`), multi-congregações/filiais (`Transaction.congregation` + balancete por filial ou consolidado), módulo `governance` com contas recorrentes + tetos mensais por categoria (`80%` / `100%`) + conciliação bancária OFX/CSV com auto-match.
+- [x] **Onda 4 — IA Vision OCR Plugável, Notificações Automáticas & Central de Auditoria**: extrator inteligente de comprovantes (`POST /api/v1/ai/extract-receipt`, provedor heurístico local gratuito ou Gemini Vision + pré-confirmação *zero digitação* no WhatsApp quando `AI_ENABLED=true`), notificações in-app + WhatsApp automáticas (`notifications` + `/api/v1/notifications/*`) e viewer imutável de auditoria com exportação CSV (`GET /api/v1/audit/logs` e `/export`).
 
 ---
 
@@ -129,6 +130,9 @@ Acesse:
 | **Governança ADM** | `GET / POST / PATCH /api/v1/governance/recurring-bills` & `/pay` | `CHURCH_ADMIN` | Agenda de contas recorrentes com status no mês e baixa em 1 clique |
 | **Governança ADM** | `GET /api/v1/governance/budgets` | `CHURCH_ADMIN` | Uso do teto mensal por categoria de saída (`OK`, `WARNING >=80%`, `EXCEEDED >=100%`) |
 | **Conciliação ADM** | `POST /api/v1/governance/reconciliation/import` & `/reconcile` | `CHURCH_ADMIN` | Importação OFX/CSV com auto-match de PIX/saídas e confirmação em 1 clique |
+| **IA OCR** | `POST /api/v1/ai/extract-receipt` | Autenticado | Lê PDF/comprovante e sugere valor, data, forma de pagamento e categoria |
+| **Notificações** | `GET /api/v1/notifications/me` & `POST /read` / `/read-all` | Autenticado | Notificações in-app (e disparo WhatsApp opcional) de conferência, estorno e tickets |
+| **Auditoria ADM** | `GET /api/v1/audit/logs` & `/export` | `CHURCH_ADMIN` | Consulta a trilha imutável (`AuditLog`) com filtros e exportação CSV |
 
 ---
 
@@ -160,7 +164,9 @@ semear-srv/
 │       ├── governance/          # recurring_bills, budgets, bank_statement_imports (OFX/CSV)
 │       ├── integrations/        # API Keys escopadas e endpoints X-API-Key
 │       ├── whatsapp_bot/        # Bot Global WhatsApp (models, nlu, meta_client, repository, engine, router)
-│       └── audit/               # models.py, service.py (AuditLog imutável)
+│       ├── notifications/       # models.py, schemas.py, service.py, router.py (In-app + Meta WhatsApp)
+│       ├── ai/                  # Extração OCR heurística / Gemini Vision plugável
+│       └── audit/               # models.py, schemas.py, service.py, router.py (AuditLog imutável + CSV)
 ├── alembic/
 │   ├── env.py                   # Carrega todos os models via app/modules/registry.py
 │   └── versions/                # Migrations versionadas (initial_schema + integration_api_keys)
@@ -244,3 +250,8 @@ semear-srv/
 - [x] **Gestão de Membros & Recibo Consolidado Anual**: edição de WhatsApp/congregação/cargo + código de verificação anual para membros e tesouraria.
 - [x] **Múltiplas congregações / filiais**: filtro e rateio no Balancete Mensal e nos lançamentos.
 - [x] **Conciliação bancária (OFX / CSV)**: parser dual com sugestão automática por valor, data e nome do membro + confirmação automática de pendentes. *(Evolução futura: Open Finance somente leitura.)*
+
+### Onda 4 — IA Vision OCR, Notificações & Central de Auditoria *(Concluída)*
+- [x] **Extração inteligente de comprovantes (`app/modules/ai/`)**: pré-preenche valor, data, forma e categoria no Portal Web (`POST /api/v1/ai/extract-receipt`) e no fluxo *Photo-First* do Bot WhatsApp (`AI_ENABLED=true`).
+- [x] **Notificações automáticas (`app/modules/notifications/`)**: avisos imediatos quando lançamentos são confirmados/rejeitados/estornados e quando tickets ADM são abertos ou avaliados.
+- [x] **Trilha de auditoria consultável (`app/modules/audit/router.py`)**: histórico pesquisável e exportação CSV de todas as ações críticas da igreja.

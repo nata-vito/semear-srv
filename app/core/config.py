@@ -41,9 +41,11 @@ class Settings(BaseSettings):
     S3_SECRET_ACCESS_KEY: str = ""
     S3_REGION: str = "auto"
 
-    # AI (disabled in MVP; prepared for future Vision/OCR integration)
+    # AI (Vision / Heuristic OCR Receipt Extraction)
     AI_ENABLED: bool = False
-    AI_PROVIDER: str = "noop"
+    AI_PROVIDER: str = "heuristic"  # "heuristic" | "gemini" | "noop"
+    AI_API_KEY: str = ""
+    AI_MODEL: str = "gemini-2.0-flash"
 
     # WhatsApp Global Bot (Meta Cloud API; simulator works when token/phone_id are blank)
     WHATSAPP_VERIFY_TOKEN: str = "semear-whatsapp-verify-dev"

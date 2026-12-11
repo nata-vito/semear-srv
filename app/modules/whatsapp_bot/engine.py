@@ -13,6 +13,7 @@ from app.core.config import get_settings
 from app.core.deps import normalize_phone_e164
 from app.core.exceptions import DomainException
 from app.core.storage.local import LocalStorageProvider
+from app.modules.ai.extractors import extract_receipt_for_tenant
 from app.modules.audit.service import record_audit_log
 from app.modules.finance.admin_service import (
     _ensure_period_not_closed,
@@ -980,9 +981,39 @@ async def process_inbound_event(
             elif queued_media:
                 draft["media_id"] = queued_media[0].id
 
-        # Check Photo-First with empty caption immediately
+        # Check Photo-First with empty caption immediately (with optional AI OCR when AI_ENABLED=true)
         if newly_queued_media is not None and not effective_text:
             draft.setdefault("kind", "INCOME")
+            settings = get_settings()
+            if settings.AI_ENABLED:
+                media_path = _get_storage()._safe_path(newly_queued_media.storage_key)
+                if media_path.exists():
+                    extracted = await extract_receipt_for_tenant(
+                        db=db,
+                        tenant_id=tenant_id,
+                        file_bytes=media_path.read_bytes(),
+                        content_type=newly_queued_media.content_type,
+                        filename=newly_queued_media.original_filename,
+                    )
+                    if extracted.amount is not None and extracted.category_id is not None:
+                        draft["amount"] = str(extracted.amount)
+                        draft["category_id"] = extracted.category_id
+                        draft["category_name"] = extracted.category_name
+                        draft["payment_method"] = extracted.payment_method or PaymentMethod.PIX.value
+                        ctx["draft"] = draft
+                        session.context_data = ctx
+                        session.state = SessionState.AWAITING_CONFIRMATION
+                        return await _commit_and_finalize(
+                            db,
+                            repo=repo,
+                            session_id=session.id,
+                            tenant_id=tenant_id,
+                            tenant_name=tenant_name,
+                            role=role_value,
+                            phone_e164=phone_e164,
+                            replies=[_confirmation_reply(draft, has_media=True)],
+                        )
+
             ctx["draft"] = draft
             session.context_data = ctx
             session.state = SessionState.AWAITING_CONTRIBUTION_DETAILS

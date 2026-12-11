@@ -58,6 +58,7 @@ from app.modules.finance.service import (
     list_my_contributions,
 )
 from app.modules.identity.models import TenantRole, User
+from app.modules.notifications.service import notify_user
 from app.modules.tenants.models import Tenant
 
 TITHE_OF_TITHES_CATEGORY_NAMES = {"dízimo dos dízimos", "dizimo dos dizimos"}
@@ -558,6 +559,22 @@ async def review_inflow(
         before_data={"status": prev_status},
         after_data={"status": tx.status.value, "rejection_reason": tx.rejection_reason},
     )
+    if tx.member_user_id:
+        is_confirmed = tx.status == TransactionStatus.CONFIRMED
+        await notify_user(
+            db,
+            tenant_id=tenant_id,
+            recipient_user_id=tx.member_user_id,
+            kind="INFLOW_CONFIRMED" if is_confirmed else "INFLOW_REJECTED",
+            title="Lançamento confirmado" if is_confirmed else "Lançamento rejeitado",
+            body=(
+                f"Seu lançamento de {cat_name} (R$ {tx.amount:.2f}) foi confirmado pela tesouraria."
+                if is_confirmed
+                else f"Seu lançamento de {cat_name} (R$ {tx.amount:.2f}) foi rejeitado: "
+                f"{tx.rejection_reason}"
+            ),
+            link_path="/membro",
+        )
     await db.commit()
     return _map_admin_tx(tx, cat_name, member_name, member_email)
 
@@ -594,6 +611,7 @@ async def batch_approve_inflows(
 
     now = datetime.now(UTC)
     confirmed_ids: list[str] = []
+    confirmed_member_txs: list[tuple[str, Decimal]] = []
     confirmed_total = Decimal("0.00")
     skipped_closed = 0
 
@@ -607,6 +625,8 @@ async def batch_approve_inflows(
         tx.reviewed_at = now
         tx.rejection_reason = None
         confirmed_ids.append(tx.id)
+        if tx.member_user_id:
+            confirmed_member_txs.append((tx.member_user_id, Decimal(tx.amount)))
         confirmed_total += Decimal(tx.amount)
 
     confirmed_total = confirmed_total.quantize(Decimal("0.01"))
@@ -626,6 +646,16 @@ async def batch_approve_inflows(
                 "transaction_ids": confirmed_ids,
             },
         )
+        for member_uid, tx_amt in confirmed_member_txs:
+            await notify_user(
+                db,
+                tenant_id=tenant_id,
+                recipient_user_id=member_uid,
+                kind="INFLOW_CONFIRMED",
+                title="Lançamento confirmado",
+                body=f"Sua contribuição de R$ {tx_amt:.2f} foi confirmada pela tesouraria.",
+                link_path="/membro",
+            )
         await db.commit()
 
     return BatchApproveInflowsResponse(
@@ -1275,6 +1305,19 @@ async def reverse_transaction(
         before_data={"status": prev_status, "amount": str(tx.amount)},
         after_data={"status": tx.status.value, "reason": reason},
     )
+    if tx.member_user_id:
+        await notify_user(
+            db,
+            tenant_id=tenant_id,
+            recipient_user_id=tx.member_user_id,
+            kind="TRANSACTION_REVERSED",
+            title="Lançamento estornado",
+            body=(
+                f"O lançamento de {cat_name} (R$ {tx.amount:.2f}) foi estornado "
+                f"pela tesouraria: {reason}"
+            ),
+            link_path="/membro",
+        )
     await db.commit()
     return _map_admin_tx(tx, cat_name, member_name, member_email)
 

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import DomainException
 from app.modules.audit.service import record_audit_log
 from app.modules.identity.models import TenantMembership, TenantRole, User
+from app.modules.notifications.service import notify_church_admins, notify_user
 from app.modules.tickets.models import AdminAccessTicket, TicketStatus
 from app.modules.tickets.repository import TicketRepository
 from app.modules.tickets.schemas import (
@@ -67,6 +68,14 @@ async def create_admin_ticket(
             "requested_role": ticket.requested_role.value,
             "justification": ticket.justification,
         },
+    )
+    await notify_church_admins(
+        db,
+        tenant_id=tenant_id,
+        kind="ADMIN_TICKET_CREATED",
+        title="Nova solicitação de acesso ADM",
+        body=f"{requester.full_name} solicitou acesso administrativo.",
+        link_path="/admin/tickets",
     )
     await db.commit()
 
@@ -172,6 +181,24 @@ async def review_admin_ticket(
             "requester_user_id": ticket.requester_user_id,
             "review_notes": ticket.review_notes,
         },
+    )
+    approved = new_status == TicketStatus.APPROVED
+    await notify_user(
+        db,
+        tenant_id=tenant_id,
+        recipient_user_id=ticket.requester_user_id,
+        kind="ADMIN_TICKET_REVIEWED",
+        title=(
+            "Acesso administrativo aprovado!"
+            if approved
+            else "Solicitação de acesso ADM analisada"
+        ),
+        body=(
+            "Seu acesso administrativo foi aprovado. Entre no Painel ADM."
+            if approved
+            else f"Sua solicitação não foi aprovada: {ticket.review_notes or 'Sem justificativa'}"
+        ),
+        link_path="/admin" if approved else "/membro",
     )
 
     await db.commit()

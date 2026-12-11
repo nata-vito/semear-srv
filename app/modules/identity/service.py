@@ -18,6 +18,7 @@ from app.modules.identity.schemas import (
     PendingTicketSummary,
     SessionUserResponse,
 )
+from app.modules.notifications.service import notify_church_admins
 from app.modules.tenants.models import Tenant
 from app.modules.tickets.models import AdminAccessTicket, TicketStatus
 
@@ -231,6 +232,14 @@ async def complete_onboarding(
                     "requested_role": ticket.requested_role.value,
                     "justification": ticket.justification,
                 },
+            )
+            await notify_church_admins(
+                db,
+                tenant_id=tenant.id,
+                kind="ADMIN_TICKET_CREATED",
+                title="Nova solicitação de acesso ADM",
+                body=f"{user.full_name} solicitou acesso administrativo no cadastro inicial.",
+                link_path="/admin/tickets",
             )
 
     await db.commit()
