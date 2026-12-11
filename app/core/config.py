@@ -45,6 +45,14 @@ class Settings(BaseSettings):
     AI_ENABLED: bool = False
     AI_PROVIDER: str = "noop"
 
+    # WhatsApp Global Bot (Meta Cloud API; simulator works when token/phone_id are blank)
+    WHATSAPP_VERIFY_TOKEN: str = "semear-whatsapp-verify-dev"
+    WHATSAPP_ACCESS_TOKEN: str = ""
+    WHATSAPP_PHONE_NUMBER_ID: str = ""
+    WHATSAPP_APP_SECRET: str = ""
+    WHATSAPP_API_VERSION: str = "v21.0"
+    WHATSAPP_BOT_DISPLAY_NUMBER: str = "+55 11 99999-0000"
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]

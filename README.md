@@ -18,6 +18,7 @@ Construída com **Python + FastAPI + SQLAlchemy 2.0 (async) + Alembic**, organiz
 - [x] **Fase 3 — Gestão Financeira ADM**: conferência de entradas, lançamento manual vinculado a membro específico ou anônimo, controle de saídas, balancete mensal com fechamento/trava, exportação CSV e evolução mês a mês da igreja.
 - [x] **Fase 4 — Integrações (Agentes & WhatsApp), White-Label Editável & Deploy Free Tier**: API Keys por igreja (`X-API-Key` com escopos), lookup de membro por WhatsApp, lançamento via WhatsApp com idempotência, edição de branding white-label (`PATCH /tenants/me/branding`), adaptador S3 e guia `DEPLOY.md`.
 - [x] **Onda 1 — Produtividade Financeira & Tesouraria**: categorias customizadas dinâmicas (CRUD + soft-delete + flag `subject_to_tithe_of_tithes`), aprovação em lote de pendentes (`/admin/inflows/review-batch`), busca por nome de membro + relatório individual (`/admin/members/{id}/report`), balancete anual consolidado (`/admin/balance-sheet/annual`) e cálculo configurável de **Dízimo dos Dízimos** com repasse em 1 clique e snapshot imutável ao fechar mês.
+- [x] **Onda 2 — Bot Global Único no WhatsApp + IA Conversacional**: número único multi-tenant por telefone E.164 (com seletor interativo para usuários em 2+ igrejas), fluxo *Photo-First* com fila para rajada de comprovantes, NLU PT-BR (texto + áudio simulado + hook `AudioTranscriber`), botão imediato de **[↩️ Desfazer]**, cofre de notas fiscais/saídas e lançamento para membro pelo ADM, resumo financeiro proativo e webhook oficial Meta Cloud API (`/api/v1/whatsapp/webhook`) + simulador local (`/api/v1/whatsapp/simulator/*`).
 
 ---
 
@@ -116,6 +117,10 @@ Acesse:
 | **Integrações** | `GET /api/v1/integrations/members/by-phone` | `X-API-Key` | Localiza membro da igreja pelo número de WhatsApp (E.164) |
 | **Integrações** | `POST /api/v1/integrations/whatsapp/contributions` | `X-API-Key` | Registra dízimo/oferta via WhatsApp/Agente usando telefone + comprovante + `Idempotency-Key` |
 | **Integrações** | `GET /api/v1/integrations/reports/balance-sheet` | `X-API-Key` | Consulta balancete consolidado da igreja via agente |
+| **WhatsApp Bot** | `GET / POST /api/v1/whatsapp/webhook` | Meta Webhook | Verificação (`hub.challenge`) e recepção de mensagens/mídias no número único global |
+| **WhatsApp ADM** | `GET /api/v1/whatsapp/admin/status` & `/logs` | `CHURCH_ADMIN` | Status do bot (Simulador vs Meta Cloud API), sessões e logs de mensagens |
+| **WhatsApp ADM** | `POST /api/v1/whatsapp/admin/proactive-summary` | `CHURCH_ADMIN` | Gera e envia resumo financeiro proativo do mês para os ADMs |
+| **WhatsApp ADM** | `POST /api/v1/whatsapp/simulator/message` & `/reset` | `CHURCH_ADMIN` | Simula conversas Photo-First, rajada, áudio e botões interativos |
 
 ---
 
@@ -144,6 +149,8 @@ semear-srv/
 │       ├── identity/            # models.py, repository.py, schemas.py, service.py, router.py
 │       ├── tickets/             # models.py, repository.py, schemas.py, service.py, router.py
 │       ├── finance/             # models.py (Categories, Transactions, Attachments, MonthlyClosings)
+│       ├── integrations/        # API Keys escopadas e endpoints X-API-Key
+│       ├── whatsapp_bot/        # Bot Global WhatsApp (models, nlu, meta_client, repository, engine, router)
 │       └── audit/               # models.py, service.py (AuditLog imutável)
 ├── alembic/
 │   ├── env.py                   # Carrega todos os models via app/modules/registry.py
@@ -213,14 +220,14 @@ semear-srv/
 - [x] **Barra de pesquisa por nome do membro**: autocomplete pesquisável nos lançamentos manuais do ADM, filtros por membro e relatório individual consolidado.
 - [x] **Balancete Anual + Dízimo dos Dízimos**: demonstrativo dos 12 meses (entradas, saídas, saldo acumulado, matriz por categoria), cálculo automático do percentual configurável de **Dízimo dos Dízimos** e exportação CSV/PDF para assembleias.
 
-### Onda 2 — Bot Global Único no WhatsApp + IA Conversacional
-- **Canal único multi-tenant**: um único número oficial do Semear no WhatsApp atendendo todas as igrejas (identificação automática da igreja pelo telefone E.164 do membro; lista interativa se pertencer a 2+ igrejas).
-- **Fluxo "Foto-Primeiro" (*Photo-First*)**: preparado para o comportamento real dos membros que enviam a foto do comprovante ou PDF direto (com ou sem legenda, ou várias fotos seguidas).
-- **Inspirações adaptadas do *Meu Assessor***:
-  - Entrada multimodal (**Foto/PDF + Áudio + Texto natural**) com recibo imediato e botões **[✏️ Corrigir]** / **[↩️ Desfazer]**.
-  - **Resumo proativo no WhatsApp** (semanal/mensal para Pastor e Tesoureiro com entradas, saídas, saldo e pendências).
-  - **Cofre de notas fiscais/boletos via WhatsApp** (ADM envia foto da conta e o Semear registra e arquiva por competência).
-  - **Ações para Membros e ADMs** no mesmo canal (ADM também pode lançar para um membro específico ou registrar despesas pelo chat).
+### Onda 2 — Bot Global Único no WhatsApp + IA Conversacional *(Concluída)*
+- [x] **Canal único multi-tenant**: módulo `app/modules/whatsapp_bot/` atendendo todas as igrejas pelo mesmo webhook/número (resolução automática por telefone E.164 com variação do 9º dígito brasileiro e menu interativo para quem participa de 2+ igrejas).
+- [x] **Fluxo "Foto-Primeiro" (*Photo-First*) & Rajada**: aceita foto/PDF direto (com ou sem legenda) e enfileira múltiplas imagens enviadas em sequência (`whatsapp_pending_media`).
+- [x] **Inspirações adaptadas do *Meu Assessor***:
+  - Entrada multimodal (**Foto/PDF + Áudio simulado + Texto natural PT-BR**) com recibo imediato e botões **[✅ Confirmar]** / **[✏️ Corrigir]** / **[↩️ Desfazer]**.
+  - **Resumo proativo no WhatsApp** (`POST /api/v1/whatsapp/admin/proactive-summary`).
+  - **Cofre de notas fiscais/despesas via WhatsApp** (ADM envia `saida energia 420` + foto da conta e arquiva em Saídas).
+  - **Lançamento para membro via chat** (ADM envia `500 dizimo para Carlos` com desambiguação).
 
 ### Onda 3 — Governança & Escala (Igrejas de Grande Porte)
 - **Estorno e retificação auditada** de lançamentos confirmados (sem apagar histórico).

@@ -6,6 +6,7 @@ from app.modules.identity.router import router as identity_router
 from app.modules.integrations.router import router as integrations_router
 from app.modules.tenants.router import router as tenants_router
 from app.modules.tickets.router import router as tickets_router
+from app.modules.whatsapp_bot.router import router as whatsapp_bot_router
 
 # Single plugin-style registry: to add a new independent feature module,
 # create `app/modules/<feature>/` and register its router and models here.
@@ -16,6 +17,7 @@ MODULE_ROUTERS: list[APIRouter] = [
     tickets_router,
     finance_router,
     integrations_router,
+    whatsapp_bot_router,
 ]
 
 
@@ -25,7 +27,8 @@ def load_all_models() -> None:
     import app.modules.finance.models
     import app.modules.identity.models
     import app.modules.tenants.models
-    import app.modules.tickets.models  # noqa: F401
+    import app.modules.tickets.models
+    import app.modules.whatsapp_bot.models  # noqa: F401
 
 
 def build_v1_router() -> APIRouter:
