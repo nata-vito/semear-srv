@@ -86,3 +86,23 @@ class ChurchSummaryResponse(BaseModel):
     primary_color: str
     city: str | None
     state: str | None
+
+
+class UpdateChurchBrandingRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=3, max_length=160)
+    logo_url: str | None = Field(default=None, max_length=500)
+    favicon_url: str | None = Field(default=None, max_length=500)
+    primary_color: str | None = None
+    secondary_color: str | None = None
+    accent_color: str | None = None
+    city: str | None = Field(default=None, max_length=100)
+    state: str | None = Field(default=None, min_length=2, max_length=2)
+
+    @field_validator("primary_color", "secondary_color", "accent_color")
+    @classmethod
+    def validate_optional_hex(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not re.fullmatch(r"#[0-9A-Fa-f]{6}", value):
+            raise ValueError("Cor deve estar no formato hexadecimal #RRGGBB.")
+        return value.upper()

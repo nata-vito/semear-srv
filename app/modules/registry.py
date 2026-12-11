@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from app.modules.finance.router import router as finance_router
 from app.modules.health.router import router as health_router
 from app.modules.identity.router import router as identity_router
+from app.modules.integrations.router import router as integrations_router
 from app.modules.tenants.router import router as tenants_router
 from app.modules.tickets.router import router as tickets_router
 
@@ -14,6 +15,7 @@ MODULE_ROUTERS: list[APIRouter] = [
     identity_router,
     tickets_router,
     finance_router,
+    integrations_router,
 ]
 
 

@@ -22,6 +22,7 @@ from app.modules.tenants.schemas import (
     RegisterChurchRequest,
     RegisterChurchResponse,
     TenantThemeSchema,
+    UpdateChurchBrandingRequest,
 )
 
 DEFAULT_CATEGORIES: list[tuple[str, TransactionKind]] = [
@@ -219,3 +220,62 @@ async def list_churches(db: AsyncSession) -> list[ChurchSummaryResponse]:
             )
         )
     return items
+
+
+async def update_church_branding(
+    db: AsyncSession,
+    *,
+    tenant: Tenant,
+    admin: User,
+    payload: UpdateChurchBrandingRequest,
+    request_domain: str,
+) -> PublicTenantConfigResponse:
+    if payload.name is not None:
+        tenant.name = payload.name.strip()
+    if payload.logo_url is not None:
+        tenant.logo_url = payload.logo_url.strip() or None
+    if payload.favicon_url is not None:
+        tenant.favicon_url = payload.favicon_url.strip() or None
+    if payload.primary_color is not None:
+        tenant.primary_color = payload.primary_color
+    if payload.secondary_color is not None:
+        tenant.secondary_color = payload.secondary_color
+    if payload.accent_color is not None:
+        tenant.accent_color = payload.accent_color
+    if payload.city is not None:
+        tenant.city = payload.city.strip() or None
+    if payload.state is not None:
+        tenant.state = payload.state.upper()
+
+    await record_audit_log(
+        db,
+        tenant_id=tenant.id,
+        actor_user_id=admin.id,
+        action="CHURCH_BRANDING_UPDATED",
+        entity_type="Tenant",
+        entity_id=tenant.id,
+        after_data={
+            "name": tenant.name,
+            "primary_color": tenant.primary_color,
+            "secondary_color": tenant.secondary_color,
+            "accent_color": tenant.accent_color,
+            "logo_url": tenant.logo_url,
+        },
+    )
+    await db.commit()
+    invalidate_tenant_cache()
+
+    return PublicTenantConfigResponse(
+        tenant_id=tenant.id,
+        name=tenant.name,
+        slug=tenant.slug,
+        domain=request_domain,
+        is_platform_default=False,
+        theme=TenantThemeSchema(
+            primary_color=tenant.primary_color,
+            secondary_color=tenant.secondary_color,
+            accent_color=tenant.accent_color,
+            logo_url=tenant.logo_url,
+            favicon_url=tenant.favicon_url,
+        ),
+    )

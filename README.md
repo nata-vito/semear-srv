@@ -16,6 +16,7 @@ Construída com **Python + FastAPI + SQLAlchemy 2.0 (async) + Alembic**, organiz
   - Painel de Tickets para `CHURCH_ADMIN` aprovar ou rejeitar solicitações de acesso ADM (com trilha de auditoria e isolamento multi-tenant).
 - [x] **Fase 2 — Portal do Membro**: lançamento de dízimos/ofertas com comprovante obrigatório (JPG/PNG/WEBP/PDF até 5 MB), idempotência, download protegido, histórico filtrável e evolução mês a mês.
 - [x] **Fase 3 — Gestão Financeira ADM**: conferência de entradas, lançamento manual vinculado a membro específico ou anônimo, controle de saídas, balancete mensal com fechamento/trava, exportação CSV e evolução mês a mês da igreja.
+- [x] **Fase 4 — Integrações (Agentes & WhatsApp), White-Label Editável & Deploy Free Tier**: API Keys por igreja (`X-API-Key` com escopos), lookup de membro por WhatsApp, lançamento via WhatsApp com idempotência, edição de branding white-label (`PATCH /tenants/me/branding`), adaptador S3 e guia `DEPLOY.md`.
 
 ---
 
@@ -104,6 +105,11 @@ Acesse:
 | **Finance ADM** | `POST /api/v1/finance/admin/balance-sheet/close` | `CHURCH_ADMIN` | Fecha balancete do mês (trava lançamentos retroativos) |
 | **Finance ADM** | `GET /api/v1/finance/admin/balance-sheet/export` | `CHURCH_ADMIN` | Exporta balancete em CSV (compatível com Excel) |
 | **Finance ADM** | `GET /api/v1/finance/admin/evolution` | `CHURCH_ADMIN` | Evolução mês a mês da igreja (Entradas × Saídas × Saldo) |
+| **Tenants ADM** | `PATCH /api/v1/tenants/me/branding` | `CHURCH_ADMIN` | Atualiza nome, logo e paleta de cores white-label da igreja |
+| **Integrações** | `GET / POST / DELETE /api/v1/integrations/api-keys` | `CHURCH_ADMIN` | Gerencia API Keys (`smr_live_...`) com escopos por igreja |
+| **Integrações** | `GET /api/v1/integrations/members/by-phone` | `X-API-Key` | Localiza membro da igreja pelo número de WhatsApp (E.164) |
+| **Integrações** | `POST /api/v1/integrations/whatsapp/contributions` | `X-API-Key` | Registra dízimo/oferta via WhatsApp/Agente usando telefone + comprovante + `Idempotency-Key` |
+| **Integrações** | `GET /api/v1/integrations/reports/balance-sheet` | `X-API-Key` | Consulta balancete consolidado da igreja via agente |
 
 ---
 
@@ -190,3 +196,29 @@ semear-srv/
 - **`TENANT_NOT_FOUND` (404)**: envie o header `X-Tenant-Domain` com o domínio customizado de uma igreja cadastrada em `POST /api/v1/tenants/register`.
 - **Erro de CORS**: confirme que `http://localhost:5173` está em `CORS_ORIGINS` no `.env`.
 - **Resetar banco local (SQLite)**: apague `semear_dev.db` e rode `alembic upgrade head`.
+
+---
+
+## 9. Backlog Futuro & Evolução do Produto
+
+### Onda 1 — Produtividade Financeira & Tesouraria
+- **Categorias customizadas & dinâmicas**: CRUD completo de categorias de Entrada e Saída por igreja, com flag `incide_dizimo_dos_dizimos` processada dinamicamente em formulários, filtros, gráficos e balancetes.
+- **Aprovação em lote (*Aprovar todos os pendentes*)**: confirmação em lote com resumo de quantidade e valor total antes de aprovar + `AuditLog`.
+- **Barra de pesquisa por nome do membro**: autocomplete pesquisável nos lançamentos manuais do ADM, filtros por membro e relatório individual consolidado.
+- **Balancete Anual + Dízimo dos Dízimos**: demonstrativo dos 12 meses (entradas, saídas, saldo acumulado, matriz por categoria), cálculo automático do percentual configurável de **Dízimo dos Dízimos** e exportação CSV/PDF para assembleias.
+
+### Onda 2 — Bot Global Único no WhatsApp + IA Conversacional
+- **Canal único multi-tenant**: um único número oficial do Semear no WhatsApp atendendo todas as igrejas (identificação automática da igreja pelo telefone E.164 do membro; lista interativa se pertencer a 2+ igrejas).
+- **Fluxo "Foto-Primeiro" (*Photo-First*)**: preparado para o comportamento real dos membros que enviam a foto do comprovante ou PDF direto (com ou sem legenda, ou várias fotos seguidas).
+- **Inspirações adaptadas do *Meu Assessor***:
+  - Entrada multimodal (**Foto/PDF + Áudio + Texto natural**) com recibo imediato e botões **[✏️ Corrigir]** / **[↩️ Desfazer]**.
+  - **Resumo proativo no WhatsApp** (semanal/mensal para Pastor e Tesoureiro com entradas, saídas, saldo e pendências).
+  - **Cofre de notas fiscais/boletos via WhatsApp** (ADM envia foto da conta e o Semear registra e arquiva por competência).
+  - **Ações para Membros e ADMs** no mesmo canal (ADM também pode lançar para um membro específico ou registrar despesas pelo chat).
+
+### Onda 3 — Governança & Escala (Igrejas de Grande Porte)
+- **Estorno e retificação auditada** de lançamentos confirmados (sem apagar histórico).
+- **Lembretes de contas recorrentes** (aluguel, luz, água, missões, repasse de dízimo dos dízimos) antes do vencimento.
+- **Gestão de Membros (`/admin/membros`)** e **Recibo Consolidado Anual (PDF)** para o membro.
+- **Múltiplas congregações / filiais** (balancete por congregação e consolidado).
+- **Conciliação bancária** (importação de extrato OFX/CSV e, no futuro, **Open Finance somente leitura** para cruzar PIX recebidos automaticamente).
