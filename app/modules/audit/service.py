@@ -5,6 +5,7 @@ import json
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.logging import emit_log
 from app.modules.audit.models import AuditLog
 from app.modules.audit.schemas import AuditLogItemResponse
 from app.modules.identity.models import User
@@ -31,6 +32,15 @@ async def record_audit_log(
         after_data=after_data,
     )
     db.add(entry)
+    emit_log(
+        "audit.recorded",
+        category="audit",
+        action=action,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        audit_tenant_id=tenant_id,
+        actor_user_id=actor_user_id,
+    )
     return entry
 
 

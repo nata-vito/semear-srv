@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from app.core.logging import emit_log
+
 EventHandler = Callable[["DomainEvent"], Awaitable[None]]
 
 
@@ -28,7 +30,16 @@ class EventBus:
         self._handlers[event_name].append(handler)
 
     async def publish(self, event: DomainEvent) -> None:
-        for handler in self._handlers.get(event.name, []):
+        handlers = self._handlers.get(event.name, [])
+        emit_log(
+            "domain.event",
+            category="domain",
+            event_name=event.name,
+            event_tenant_id=event.tenant_id,
+            actor_user_id=event.actor_user_id,
+            handlers_count=len(handlers),
+        )
+        for handler in handlers:
             await handler(event)
 
 
