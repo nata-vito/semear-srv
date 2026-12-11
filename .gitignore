@@ -226,3 +226,4 @@ __marimo__/
 *.db
 *.sqlite3
 storage_uploads/
+.neon

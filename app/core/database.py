@@ -6,18 +6,20 @@ from sqlalchemy.orm import DeclarativeBase
 from app.core.config import get_settings
 
 settings = get_settings()
+db_url = settings.async_database_url
 
 engine_kwargs: dict = {
-    "echo": settings.DEBUG and settings.APP_ENV == "development",
+    "echo": settings.LOG_SQL,
     "pool_pre_ping": True,
 }
 
-# SQLite does not support pool_size / max_overflow
-if not settings.DATABASE_URL.startswith("sqlite"):
+# SQLite does not support pool_size / max_overflow / pool_recycle
+if not db_url.startswith("sqlite"):
     engine_kwargs["pool_size"] = 5
     engine_kwargs["max_overflow"] = 10
+    engine_kwargs["pool_recycle"] = 300
 
-engine = create_async_engine(settings.DATABASE_URL, **engine_kwargs)
+engine = create_async_engine(db_url, **engine_kwargs)
 
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,
