@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.deps import normalize_phone_e164
 from app.core.exceptions import DomainException
 from app.core.storage.local import LocalStorageProvider
 from app.modules.audit.service import record_audit_log
@@ -30,6 +31,7 @@ from app.modules.finance.schemas import (
     AdminTransactionResponse,
     AnnualBalanceSheetResponse,
     AnnualMonthSummary,
+    AnnualReceiptResponse,
     AttachmentResponse,
     BalanceSheetCategoryLine,
     BalanceSheetResponse,
@@ -43,16 +45,19 @@ from app.modules.finance.schemas import (
     CreateCategoryRequest,
     CreateTitheTransferRequest,
     MemberReportResponse,
+    ReverseTransactionRequest,
     ReviewContributionRequest,
     TitheOfTithesSummary,
     UpdateCategoryRequest,
+    UpdateChurchMemberRequest,
 )
 from app.modules.finance.service import (
     MONTH_LABELS_PT,
+    get_member_annual_receipt,
     get_my_evolution,
     list_my_contributions,
 )
-from app.modules.identity.models import User
+from app.modules.identity.models import TenantRole, User
 from app.modules.tenants.models import Tenant
 
 TITHE_OF_TITHES_CATEGORY_NAMES = {"dízimo dos dízimos", "dizimo dos dizimos"}
@@ -76,6 +81,7 @@ def _map_category(cat: Category) -> CategoryResponse:
         is_active=cat.is_active,
         subject_to_tithe_of_tithes=cat.subject_to_tithe_of_tithes,
         sort_order=cat.sort_order,
+        monthly_budget_limit=cat.monthly_budget_limit,
     )
 
 
@@ -100,6 +106,7 @@ def _map_admin_tx(
         payment_method=tx.payment_method.value,
         status=tx.status.value,
         description=tx.description,
+        congregation=tx.congregation,
         rejection_reason=tx.rejection_reason,
         reviewed_at=tx.reviewed_at,
         created_at=tx.created_at,
@@ -180,6 +187,11 @@ async def create_category(
     subject_tithe = (
         payload.subject_to_tithe_of_tithes if kind == TransactionKind.INCOME else False
     )
+    budget_limit = (
+        payload.monthly_budget_limit
+        if kind == TransactionKind.EXPENSE and payload.monthly_budget_limit
+        else None
+    )
     cat = Category(
         tenant_id=tenant_id,
         name=name,
@@ -188,6 +200,7 @@ async def create_category(
         is_active=True,
         subject_to_tithe_of_tithes=subject_tithe,
         sort_order=payload.sort_order,
+        monthly_budget_limit=budget_limit,
     )
     db.add(cat)
     await db.flush()
@@ -258,6 +271,12 @@ async def update_category(
         cat.sort_order = payload.sort_order
     if payload.is_active is not None:
         cat.is_active = payload.is_active
+    if "monthly_budget_limit" in payload.model_fields_set and cat.kind == TransactionKind.EXPENSE:
+        cat.monthly_budget_limit = (
+            payload.monthly_budget_limit
+            if payload.monthly_budget_limit and payload.monthly_budget_limit > Decimal(0)
+            else None
+        )
 
     await record_audit_log(
         db,
@@ -354,6 +373,7 @@ async def list_admin_transactions(
     member_user_id: str | None = None,
     status_filter: TransactionStatus | None = None,
     search: str | None = None,
+    congregation: str | None = None,
 ) -> list[AdminTransactionResponse]:
     repo = FinanceRepository(db)
     rows = await repo.list_church_transactions(
@@ -365,6 +385,7 @@ async def list_admin_transactions(
         member_user_id=member_user_id,
         status_filter=status_filter,
         search=search,
+        congregation=congregation,
     )
     return [_map_admin_tx(tx, cat_name, m_name, m_email) for tx, cat_name, m_name, m_email in rows]
 
@@ -380,6 +401,7 @@ async def create_admin_inflow(
     payment_method: PaymentMethod,
     member_user_id: str | None = None,
     description: str | None = None,
+    congregation: str | None = None,
     attachment_type: AttachmentType = AttachmentType.RECEIPT,
     receipt: UploadFile | None = None,
 ) -> AdminTransactionResponse:
@@ -403,14 +425,18 @@ async def create_admin_inflow(
         )
 
     member: User | None = None
+    resolved_congregation = congregation.strip() if congregation and congregation.strip() else None
     if member_user_id:
-        member = await repo.get_member_in_tenant(tenant_id, member_user_id)
-        if member is None:
+        found_member = await repo.get_member_with_membership_in_tenant(tenant_id, member_user_id)
+        if found_member is None:
             raise DomainException(
                 message="Membro informado não pertence a esta igreja.",
                 code="MEMBER_NOT_FOUND",
                 status_code=status.HTTP_404_NOT_FOUND,
             )
+        member = found_member[0]
+        if resolved_congregation is None and found_member[1].congregation:
+            resolved_congregation = found_member[1].congregation.strip() or None
 
     now = datetime.now(UTC)
     tx = Transaction(
@@ -425,6 +451,7 @@ async def create_admin_inflow(
         payment_method=payment_method,
         status=TransactionStatus.CONFIRMED,
         description=description.strip() if description else None,
+        congregation=resolved_congregation,
         reviewed_at=now,
     )
     db.add(tx)
@@ -618,6 +645,7 @@ async def create_admin_outflow(
     competence_date: date,
     payment_method: PaymentMethod,
     description: str | None = None,
+    congregation: str | None = None,
     invoice: UploadFile | None = None,
 ) -> AdminTransactionResponse:
     repo = FinanceRepository(db)
@@ -651,6 +679,7 @@ async def create_admin_outflow(
         payment_method=payment_method,
         status=TransactionStatus.CONFIRMED,
         description=description.strip() if description else None,
+        congregation=congregation.strip() if congregation and congregation.strip() else None,
         reviewed_at=now,
     )
     db.add(tx)
@@ -703,13 +732,22 @@ async def get_balance_sheet(
     tenant_id: str,
     year: int,
     month: int,
+    congregation: str | None = None,
 ) -> BalanceSheetResponse:
     repo = FinanceRepository(db)
     tenant_res = await db.execute(select(Tenant).where(Tenant.id == tenant_id))
     tenant = tenant_res.scalar_one()
 
+    selected_congregation = (
+        congregation.strip() if congregation and congregation.strip() else None
+    )
     closing = await repo.get_monthly_closing(tenant_id, year, month)
-    period_rows = await repo.get_church_period_rows(tenant_id, year, month)
+    period_rows = await repo.get_church_period_rows(
+        tenant_id,
+        year,
+        month,
+        congregation=selected_congregation,
+    )
 
     income_cats: dict[str, Decimal] = {}
     expense_cats: dict[str, Decimal] = {}
@@ -736,7 +774,7 @@ async def get_balance_sheet(
             if _is_tithe_transfer_category(cat_name):
                 tithe_transferred += amount
 
-    if closing is not None:
+    if closing is not None and selected_congregation is None:
         opening_balance = Decimal(closing.opening_balance).quantize(Decimal("0.01"))
         total_income = Decimal(closing.total_income).quantize(Decimal("0.01"))
         total_expense = Decimal(closing.total_expense).quantize(Decimal("0.01"))
@@ -749,6 +787,7 @@ async def get_balance_sheet(
         opening_balance = await repo.get_confirmed_balance_before(
             tenant_id=tenant_id,
             before_date=date(year, month, 1),
+            congregation=selected_congregation,
         )
         closing_balance = (opening_balance + total_income - total_expense).quantize(Decimal("0.01"))
         tithe_rate = Decimal(tenant.tithe_of_tithes_rate).quantize(Decimal("0.01"))
@@ -766,6 +805,7 @@ async def get_balance_sheet(
     return BalanceSheetResponse(
         year=year,
         month=month,
+        congregation=selected_congregation,
         opening_balance=opening_balance,
         total_income=total_income.quantize(Decimal("0.01")),
         total_expense=total_expense.quantize(Decimal("0.01")),
@@ -1187,3 +1227,163 @@ async def get_church_evolution(
         pending_inflows_total=pending_total,
         monthly_series=series,
     )
+
+
+async def reverse_transaction(
+    db: AsyncSession,
+    *,
+    tenant_id: str,
+    transaction_id: str,
+    admin: User,
+    payload: ReverseTransactionRequest,
+) -> AdminTransactionResponse:
+    """Audited reversal of a confirmed transaction (never deletes financial history)."""
+    repo = FinanceRepository(db)
+    found = await repo.get_transaction_for_tenant(tenant_id, transaction_id)
+    if found is None:
+        raise DomainException(
+            message="Lançamento não encontrado nesta igreja.",
+            code="TRANSACTION_NOT_FOUND",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+
+    tx, cat_name, member_name, member_email = found
+    await _ensure_period_not_closed(repo, tenant_id, tx.competence_date)
+
+    if tx.status != TransactionStatus.CONFIRMED:
+        raise DomainException(
+            message="Apenas lançamentos confirmados podem ser estornados.",
+            code="ONLY_CONFIRMED_REVERSIBLE",
+            status_code=status.HTTP_409_CONFLICT,
+            hint="Lançamentos pendentes podem ser rejeitados diretamente na conferência.",
+        )
+
+    prev_status = tx.status.value
+    reason = payload.reason.strip()
+    tx.status = TransactionStatus.REVERSED
+    tx.rejection_reason = f"Estorno: {reason}"
+    tx.reviewed_by_user_id = admin.id
+    tx.reviewed_at = datetime.now(UTC)
+
+    await record_audit_log(
+        db,
+        tenant_id=tenant_id,
+        actor_user_id=admin.id,
+        action="TRANSACTION_REVERSED",
+        entity_type="Transaction",
+        entity_id=tx.id,
+        before_data={"status": prev_status, "amount": str(tx.amount)},
+        after_data={"status": tx.status.value, "reason": reason},
+    )
+    await db.commit()
+    return _map_admin_tx(tx, cat_name, member_name, member_email)
+
+
+async def update_church_member(
+    db: AsyncSession,
+    *,
+    tenant_id: str,
+    member_user_id: str,
+    admin: User,
+    payload: UpdateChurchMemberRequest,
+) -> ChurchMemberItemResponse:
+    repo = FinanceRepository(db)
+    found = await repo.get_member_with_membership_in_tenant(tenant_id, member_user_id)
+    if found is None:
+        raise DomainException(
+            message="Membro não encontrado nesta igreja.",
+            code="MEMBER_NOT_FOUND",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+    member_user, membership = found
+    before_data = {
+        "phone": member_user.phone,
+        "congregation": membership.congregation,
+        "role": membership.role.value,
+    }
+
+    if "phone" in payload.model_fields_set:
+        if payload.phone and payload.phone.strip():
+            normalized = normalize_phone_e164(payload.phone)
+            if not normalized:
+                raise DomainException(
+                    message="Telefone WhatsApp inválido.",
+                    code="INVALID_PHONE",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+            member_user.phone = normalized
+        else:
+            member_user.phone = None
+
+    if "congregation" in payload.model_fields_set:
+        membership.congregation = (
+            payload.congregation.strip()
+            if payload.congregation and payload.congregation.strip()
+            else None
+        )
+
+    if payload.role is not None:
+        target_role = TenantRole(payload.role)
+        if membership.role == TenantRole.CHURCH_ADMIN and target_role == TenantRole.MEMBER:
+            admin_count = await repo.count_active_admins(tenant_id)
+            if admin_count <= 1:
+                raise DomainException(
+                    message="Não é possível rebaixar o único administrador ativo da igreja.",
+                    code="LAST_ADMIN_CANNOT_DEMOTE",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    hint="Promova outro membro para ADM antes de alterar esta permissão.",
+                )
+        membership.role = target_role
+
+    await record_audit_log(
+        db,
+        tenant_id=tenant_id,
+        actor_user_id=admin.id,
+        action="MEMBER_UPDATED",
+        entity_type="TenantMembership",
+        entity_id=membership.id,
+        before_data=before_data,
+        after_data={
+            "phone": member_user.phone,
+            "congregation": membership.congregation,
+            "role": membership.role.value,
+        },
+    )
+    await db.commit()
+    return ChurchMemberItemResponse(
+        user_id=member_user.id,
+        full_name=member_user.full_name,
+        email=member_user.email,
+        phone=member_user.phone,
+        congregation=membership.congregation,
+        role=membership.role.value,
+    )
+
+
+async def get_admin_member_annual_receipt(
+    db: AsyncSession,
+    *,
+    tenant: Tenant,
+    member_user_id: str,
+    year: int,
+) -> AnnualReceiptResponse:
+    repo = FinanceRepository(db)
+    found = await repo.get_member_with_membership_in_tenant(tenant.id, member_user_id)
+    if found is None:
+        raise DomainException(
+            message="Membro não encontrado nesta igreja.",
+            code="MEMBER_NOT_FOUND",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+    return await get_member_annual_receipt(
+        db=db,
+        tenant=tenant,
+        member_user=found[0],
+        membership=found[1],
+        year=year,
+    )
+
+
+async def list_congregations(db: AsyncSession, *, tenant_id: str) -> list[str]:
+    repo = FinanceRepository(db)
+    return await repo.list_distinct_congregations(tenant_id)

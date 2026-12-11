@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.modules.finance.router import router as finance_router
+from app.modules.governance.router import router as governance_router
 from app.modules.health.router import router as health_router
 from app.modules.identity.router import router as identity_router
 from app.modules.integrations.router import router as integrations_router
@@ -16,6 +17,7 @@ MODULE_ROUTERS: list[APIRouter] = [
     identity_router,
     tickets_router,
     finance_router,
+    governance_router,
     integrations_router,
     whatsapp_bot_router,
 ]
@@ -25,6 +27,7 @@ def load_all_models() -> None:
     """Import all module models so SQLAlchemy Base.metadata & Alembic discover every table."""
     import app.modules.audit.models
     import app.modules.finance.models
+    import app.modules.governance.models
     import app.modules.identity.models
     import app.modules.tenants.models
     import app.modules.tickets.models

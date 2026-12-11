@@ -271,6 +271,7 @@ class FinanceRepository:
         member_user_id: str | None = None,
         status_filter: TransactionStatus | None = None,
         search: str | None = None,
+        congregation: str | None = None,
     ) -> list[tuple[Transaction, str, str | None, str | None]]:
         stmt = (
             select(Transaction, Category.name, User.full_name, User.email)
@@ -293,6 +294,8 @@ class FinanceRepository:
             stmt = stmt.where(Transaction.member_user_id == member_user_id)
         if status_filter is not None:
             stmt = stmt.where(Transaction.status == status_filter)
+        if congregation and congregation.strip():
+            stmt = stmt.where(Transaction.congregation == congregation.strip())
         if search and search.strip():
             q = f"%{search.strip()}%"
             stmt = stmt.where(
@@ -395,7 +398,12 @@ class FinanceRepository:
         result = await self.db.execute(stmt)
         return {mc.month: mc for mc in result.scalars().all()}
 
-    async def get_confirmed_balance_before(self, tenant_id: str, before_date: date) -> Decimal:
+    async def get_confirmed_balance_before(
+        self,
+        tenant_id: str,
+        before_date: date,
+        congregation: str | None = None,
+    ) -> Decimal:
         stmt = (
             select(Transaction.kind, func.coalesce(func.sum(Transaction.amount), 0))
             .where(
@@ -405,6 +413,8 @@ class FinanceRepository:
             )
             .group_by(Transaction.kind)
         )
+        if congregation and congregation.strip():
+            stmt = stmt.where(Transaction.congregation == congregation.strip())
         result = await self.db.execute(stmt)
         income = Decimal("0.00")
         expense = Decimal("0.00")
@@ -420,6 +430,7 @@ class FinanceRepository:
         tenant_id: str,
         year: int,
         month: int,
+        congregation: str | None = None,
     ) -> list[tuple[TransactionKind, TransactionStatus, str, Decimal, bool]]:
         stmt = (
             select(
@@ -436,8 +447,45 @@ class FinanceRepository:
                 extract("month", Transaction.competence_date) == month,
             )
         )
+        if congregation and congregation.strip():
+            stmt = stmt.where(Transaction.congregation == congregation.strip())
         result = await self.db.execute(stmt)
         return [(r[0], r[1], str(r[2]), Decimal(r[3]), bool(r[4])) for r in result.all()]
+
+    async def count_active_admins(self, tenant_id: str) -> int:
+        from app.modules.identity.models import TenantRole
+
+        stmt = (
+            select(func.count(TenantMembership.id))
+            .join(User, User.id == TenantMembership.user_id)
+            .where(
+                TenantMembership.tenant_id == tenant_id,
+                TenantMembership.role == TenantRole.CHURCH_ADMIN,
+                TenantMembership.is_active.is_(True),
+                User.is_active.is_(True),
+            )
+        )
+        res = await self.db.execute(stmt)
+        return int(res.scalar_one() or 0)
+
+    async def list_distinct_congregations(self, tenant_id: str) -> list[str]:
+        m_stmt = select(TenantMembership.congregation).where(
+            TenantMembership.tenant_id == tenant_id,
+            TenantMembership.is_active.is_(True),
+            TenantMembership.congregation.is_not(None),
+        )
+        t_stmt = select(Transaction.congregation).where(
+            Transaction.tenant_id == tenant_id,
+            Transaction.congregation.is_not(None),
+        )
+        m_res = await self.db.execute(m_stmt)
+        t_res = await self.db.execute(t_stmt)
+        found = {
+            c.strip()
+            for c in [*m_res.scalars().all(), *t_res.scalars().all()]
+            if c and c.strip()
+        }
+        return sorted(found)
 
     async def get_church_year_rows(
         self,

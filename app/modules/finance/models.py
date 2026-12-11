@@ -30,6 +30,7 @@ class TransactionStatus(str, enum.Enum):
     PENDING = "PENDING"
     CONFIRMED = "CONFIRMED"
     REJECTED = "REJECTED"
+    REVERSED = "REVERSED"
 
 
 class PaymentMethod(str, enum.Enum):
@@ -77,6 +78,10 @@ class Category(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         default=0,
         server_default="0",
         nullable=False,
+    )
+    monthly_budget_limit: Mapped[Decimal | None] = mapped_column(
+        Numeric(12, 2),
+        nullable=True,
     )
 
 
@@ -150,6 +155,7 @@ class Transaction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     idempotency_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    congregation: Mapped[str | None] = mapped_column(String(120), index=True, nullable=True)
 
     attachments: Mapped[list["Attachment"]] = relationship(
         back_populates="transaction",

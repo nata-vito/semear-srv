@@ -13,6 +13,7 @@ class CategoryResponse(BaseModel):
     is_active: bool = True
     subject_to_tithe_of_tithes: bool = False
     sort_order: int = 0
+    monthly_budget_limit: Decimal | None = None
 
 
 class AttachmentResponse(BaseModel):
@@ -31,8 +32,9 @@ class ContributionResponse(BaseModel):
     amount: Decimal = Field(description="Valor em reais (BRL).")
     competence_date: date = Field(description="Data de competência do dízimo/oferta.")
     payment_method: str
-    status: str = Field(description="PENDING, CONFIRMED ou REJECTED.")
+    status: str = Field(description="PENDING, CONFIRMED, REJECTED ou REVERSED.")
     description: str | None = None
+    congregation: str | None = None
     rejection_reason: str | None = None
     reviewed_at: datetime | None = None
     created_at: datetime
@@ -72,6 +74,7 @@ class CreateCategoryRequest(BaseModel):
     kind: Literal["INCOME", "EXPENSE"]
     subject_to_tithe_of_tithes: bool = False
     sort_order: int = Field(default=0, ge=0, le=9999)
+    monthly_budget_limit: Decimal | None = Field(default=None, gt=Decimal(0))
 
 
 class UpdateCategoryRequest(BaseModel):
@@ -79,6 +82,7 @@ class UpdateCategoryRequest(BaseModel):
     subject_to_tithe_of_tithes: bool | None = None
     sort_order: int | None = Field(default=None, ge=0, le=9999)
     is_active: bool | None = None
+    monthly_budget_limit: Decimal | None = Field(default=None, ge=Decimal(0))
 
 
 class ChurchMemberItemResponse(BaseModel):
@@ -88,6 +92,37 @@ class ChurchMemberItemResponse(BaseModel):
     phone: str | None = None
     congregation: str | None = None
     role: str
+
+
+class UpdateChurchMemberRequest(BaseModel):
+    phone: str | None = Field(default=None, max_length=30)
+    congregation: str | None = Field(default=None, max_length=120)
+    role: Literal["MEMBER", "CHURCH_ADMIN"] | None = None
+
+
+class ReverseTransactionRequest(BaseModel):
+    reason: str = Field(min_length=5, max_length=500)
+
+
+class AnnualReceiptResponse(BaseModel):
+    church_name: str
+    church_cnpj: str | None = None
+    church_city: str | None = None
+    church_state: str | None = None
+    church_logo_url: str | None = None
+    primary_color: str
+    member_name: str
+    member_email: str
+    member_phone: str | None = None
+    member_congregation: str | None = None
+    year: int
+    issued_at: datetime
+    receipt_code: str
+    total_confirmed: Decimal
+    contributions_count: int
+    by_category: list[CategoryBreakdownItem]
+    monthly_series: list[MonthlyEvolutionPoint]
+    contributions: list[ContributionResponse]
 
 
 class MemberReportResponse(BaseModel):
@@ -109,6 +144,7 @@ class AdminTransactionResponse(BaseModel):
     payment_method: str
     status: str
     description: str | None = None
+    congregation: str | None = None
     rejection_reason: str | None = None
     reviewed_at: datetime | None = None
     created_at: datetime
@@ -155,6 +191,7 @@ class TitheOfTithesSummary(BaseModel):
 class BalanceSheetResponse(BaseModel):
     year: int
     month: int
+    congregation: str | None = None
     opening_balance: Decimal
     total_income: Decimal
     total_expense: Decimal

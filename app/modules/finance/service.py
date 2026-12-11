@@ -1,4 +1,5 @@
-from datetime import date
+import hashlib
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from fastapi import UploadFile, status
@@ -22,6 +23,7 @@ from app.modules.finance.repository import (
     validate_receipt_file,
 )
 from app.modules.finance.schemas import (
+    AnnualReceiptResponse,
     AttachmentResponse,
     CategoryBreakdownItem,
     CategoryResponse,
@@ -30,6 +32,7 @@ from app.modules.finance.schemas import (
     MonthlyEvolutionPoint,
 )
 from app.modules.identity.models import TenantMembership, TenantRole, User
+from app.modules.tenants.models import Tenant
 
 MONTH_LABELS_PT = [
     "Jan", "Fev", "Mar", "Abr", "Mai", "Jun",
@@ -57,6 +60,7 @@ def _map_contribution(
         payment_method=tx.payment_method.value,
         status=tx.status.value,
         description=tx.description,
+        congregation=tx.congregation,
         rejection_reason=tx.rejection_reason,
         reviewed_at=tx.reviewed_at,
         created_at=tx.created_at,
@@ -91,6 +95,7 @@ async def list_categories(
             is_active=c.is_active,
             subject_to_tithe_of_tithes=c.subject_to_tithe_of_tithes,
             sort_order=c.sort_order,
+            monthly_budget_limit=c.monthly_budget_limit,
         )
         for c in categories
     ]
@@ -156,6 +161,7 @@ async def create_member_contribution(
         payment_method=payment_method,
         status=TransactionStatus.PENDING,
         description=description.strip() if description else None,
+        congregation=await _resolve_member_congregation(repo, tenant_id, user.id),
         idempotency_key=idempotency_key,
     )
     db.add(tx)
@@ -237,7 +243,7 @@ async def get_my_evolution(
     active_count = 0
 
     for month_num, cat_name, tx_status, amount in rows:
-        if tx_status == TransactionStatus.REJECTED:
+        if tx_status in (TransactionStatus.REJECTED, TransactionStatus.REVERSED):
             continue
         active_count += 1
         idx = month_num - 1
@@ -329,3 +335,85 @@ async def get_attachment_bytes_for_user(
         )
 
     return target.read_bytes(), attachment.content_type, attachment.original_filename
+
+
+async def _resolve_member_congregation(
+    repo: FinanceRepository,
+    tenant_id: str,
+    user_id: str,
+) -> str | None:
+    found = await repo.get_member_with_membership_in_tenant(tenant_id, user_id)
+    if found and found[1].congregation:
+        return found[1].congregation.strip() or None
+    return None
+
+
+async def get_member_annual_receipt(
+    db: AsyncSession,
+    *,
+    tenant: Tenant,
+    member_user: User,
+    membership: TenantMembership,
+    year: int,
+) -> AnnualReceiptResponse:
+    repo = FinanceRepository(db)
+    confirmed_rows = await repo.list_member_contributions(
+        tenant_id=tenant.id,
+        member_user_id=member_user.id,
+        year=year,
+        status_filter=TransactionStatus.CONFIRMED,
+    )
+    contributions = [_map_contribution(tx, cat_name) for tx, cat_name in confirmed_rows]
+
+    confirmed_by_month = [Decimal("0.00")] * 12
+    category_totals: dict[str, Decimal] = {}
+    total_confirmed = Decimal("0.00")
+
+    for tx, cat_name in confirmed_rows:
+        amt = Decimal(tx.amount).quantize(Decimal("0.01"))
+        idx = tx.competence_date.month - 1
+        confirmed_by_month[idx] += amt
+        total_confirmed += amt
+        category_totals[cat_name] = category_totals.get(cat_name, Decimal("0.00")) + amt
+
+    monthly_series = [
+        MonthlyEvolutionPoint(
+            month=i + 1,
+            label=MONTH_LABELS_PT[i],
+            confirmed_total=confirmed_by_month[i].quantize(Decimal("0.01")),
+            pending_total=Decimal("0.00"),
+            total=confirmed_by_month[i].quantize(Decimal("0.01")),
+        )
+        for i in range(12)
+    ]
+    by_category = [
+        CategoryBreakdownItem(
+            category_name=name,
+            confirmed_total=val.quantize(Decimal("0.01")),
+            pending_total=Decimal("0.00"),
+            total=val.quantize(Decimal("0.01")),
+        )
+        for name, val in sorted(category_totals.items(), key=lambda x: x[1], reverse=True)
+    ]
+    digest = hashlib.sha256(f"{tenant.id}:{member_user.id}:{year}".encode()).hexdigest()[:10].upper()
+
+    return AnnualReceiptResponse(
+        church_name=tenant.name,
+        church_cnpj=tenant.cnpj,
+        church_city=tenant.city,
+        church_state=tenant.state,
+        church_logo_url=tenant.logo_url,
+        primary_color=tenant.primary_color,
+        member_name=member_user.full_name,
+        member_email=member_user.email,
+        member_phone=member_user.phone,
+        member_congregation=membership.congregation,
+        year=year,
+        issued_at=datetime.now(UTC),
+        receipt_code=f"SMR-{year}-{digest}",
+        total_confirmed=total_confirmed.quantize(Decimal("0.01")),
+        contributions_count=len(contributions),
+        by_category=by_category,
+        monthly_series=monthly_series,
+        contributions=contributions,
+    )

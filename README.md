@@ -19,6 +19,7 @@ Construída com **Python + FastAPI + SQLAlchemy 2.0 (async) + Alembic**, organiz
 - [x] **Fase 4 — Integrações (Agentes & WhatsApp), White-Label Editável & Deploy Free Tier**: API Keys por igreja (`X-API-Key` com escopos), lookup de membro por WhatsApp, lançamento via WhatsApp com idempotência, edição de branding white-label (`PATCH /tenants/me/branding`), adaptador S3 e guia `DEPLOY.md`.
 - [x] **Onda 1 — Produtividade Financeira & Tesouraria**: categorias customizadas dinâmicas (CRUD + soft-delete + flag `subject_to_tithe_of_tithes`), aprovação em lote de pendentes (`/admin/inflows/review-batch`), busca por nome de membro + relatório individual (`/admin/members/{id}/report`), balancete anual consolidado (`/admin/balance-sheet/annual`) e cálculo configurável de **Dízimo dos Dízimos** com repasse em 1 clique e snapshot imutável ao fechar mês.
 - [x] **Onda 2 — Bot Global Único no WhatsApp + IA Conversacional**: número único multi-tenant por telefone E.164 (com seletor interativo para usuários em 2+ igrejas), fluxo *Photo-First* com fila para rajada de comprovantes, NLU PT-BR (texto + áudio simulado + hook `AudioTranscriber`), botão imediato de **[↩️ Desfazer]**, cofre de notas fiscais/saídas e lançamento para membro pelo ADM, resumo financeiro proativo e webhook oficial Meta Cloud API (`/api/v1/whatsapp/webhook`) + simulador local (`/api/v1/whatsapp/simulator/*`).
+- [x] **Onda 3 — Governança Financeira & Escala**: estorno auditado (`POST /finance/admin/transactions/{id}/reverse`), gestão de membros e permissões (`PATCH /finance/admin/members/{id}` com trava do último ADM), recibo consolidado anual (`GET /contributions/me/annual-receipt` e `/admin/members/{id}/annual-receipt`), multi-congregações/filiais (`Transaction.congregation` + balancete por filial ou consolidado), módulo `governance` com contas recorrentes + tetos mensais por categoria (`80%` / `100%`) + conciliação bancária OFX/CSV com auto-match.
 
 ---
 
@@ -121,6 +122,13 @@ Acesse:
 | **WhatsApp ADM** | `GET /api/v1/whatsapp/admin/status` & `/logs` | `CHURCH_ADMIN` | Status do bot (Simulador vs Meta Cloud API), sessões e logs de mensagens |
 | **WhatsApp ADM** | `POST /api/v1/whatsapp/admin/proactive-summary` | `CHURCH_ADMIN` | Gera e envia resumo financeiro proativo do mês para os ADMs |
 | **WhatsApp ADM** | `POST /api/v1/whatsapp/simulator/message` & `/reset` | `CHURCH_ADMIN` | Simula conversas Photo-First, rajada, áudio e botões interativos |
+| **Finance / Recibo** | `GET /api/v1/finance/contributions/me/annual-receipt` | Autenticado | Recibo consolidado anual do membro (confirmados + código verificador) |
+| **Finance ADM** | `PATCH /api/v1/finance/admin/members/{user_id}` & `/annual-receipt` | `CHURCH_ADMIN` | Edita WhatsApp/congregação/cargo do membro (trava último ADM) e emite recibo anual |
+| **Finance ADM** | `POST /api/v1/finance/admin/transactions/{id}/reverse` | `CHURCH_ADMIN` | Estorno auditado de entrada/saída confirmada (nunca apaga histórico) |
+| **Finance ADM** | `GET /api/v1/finance/admin/congregations` | `CHURCH_ADMIN` | Lista congregações/filiais da igreja para filtro de balancetes e lançamentos |
+| **Governança ADM** | `GET / POST / PATCH /api/v1/governance/recurring-bills` & `/pay` | `CHURCH_ADMIN` | Agenda de contas recorrentes com status no mês e baixa em 1 clique |
+| **Governança ADM** | `GET /api/v1/governance/budgets` | `CHURCH_ADMIN` | Uso do teto mensal por categoria de saída (`OK`, `WARNING >=80%`, `EXCEEDED >=100%`) |
+| **Conciliação ADM** | `POST /api/v1/governance/reconciliation/import` & `/reconcile` | `CHURCH_ADMIN` | Importação OFX/CSV com auto-match de PIX/saídas e confirmação em 1 clique |
 
 ---
 
@@ -149,6 +157,7 @@ semear-srv/
 │       ├── identity/            # models.py, repository.py, schemas.py, service.py, router.py
 │       ├── tickets/             # models.py, repository.py, schemas.py, service.py, router.py
 │       ├── finance/             # models.py (Categories, Transactions, Attachments, MonthlyClosings)
+│       ├── governance/          # recurring_bills, budgets, bank_statement_imports (OFX/CSV)
 │       ├── integrations/        # API Keys escopadas e endpoints X-API-Key
 │       ├── whatsapp_bot/        # Bot Global WhatsApp (models, nlu, meta_client, repository, engine, router)
 │       └── audit/               # models.py, service.py (AuditLog imutável)
@@ -229,9 +238,9 @@ semear-srv/
   - **Cofre de notas fiscais/despesas via WhatsApp** (ADM envia `saida energia 420` + foto da conta e arquiva em Saídas).
   - **Lançamento para membro via chat** (ADM envia `500 dizimo para Carlos` com desambiguação).
 
-### Onda 3 — Governança & Escala (Igrejas de Grande Porte)
-- **Estorno e retificação auditada** de lançamentos confirmados (sem apagar histórico).
-- **Lembretes de contas recorrentes** (aluguel, luz, água, missões, repasse de dízimo dos dízimos) antes do vencimento.
-- **Gestão de Membros (`/admin/membros`)** e **Recibo Consolidado Anual (PDF)** para o membro.
-- **Múltiplas congregações / filiais** (balancete por congregação e consolidado).
-- **Conciliação bancária** (importação de extrato OFX/CSV e, no futuro, **Open Finance somente leitura** para cruzar PIX recebidos automaticamente).
+### Onda 3 — Governança & Escala (Igrejas de Grande Porte) *(Concluída)*
+- [x] **Estorno auditado** de lançamentos confirmados (`REVERSED` + `AuditLog`, respeitando trava de mês fechado).
+- [x] **Contas recorrentes & orçamentos por categoria**: módulo `app/modules/governance/` com vencimentos e baixa em 1 clique + alertas `>= 80%` / `>= 100%`.
+- [x] **Gestão de Membros & Recibo Consolidado Anual**: edição de WhatsApp/congregação/cargo + código de verificação anual para membros e tesouraria.
+- [x] **Múltiplas congregações / filiais**: filtro e rateio no Balancete Mensal e nos lançamentos.
+- [x] **Conciliação bancária (OFX / CSV)**: parser dual com sugestão automática por valor, data e nome do membro + confirmação automática de pendentes. *(Evolução futura: Open Finance somente leitura.)*

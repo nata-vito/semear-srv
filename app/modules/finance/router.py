@@ -22,6 +22,7 @@ from app.modules.finance.admin_service import (
     create_tithe_transfer_outflow,
     export_annual_balance_sheet_csv,
     export_balance_sheet_csv,
+    get_admin_member_annual_receipt,
     get_annual_balance_sheet,
     get_balance_sheet,
     get_church_evolution,
@@ -29,8 +30,11 @@ from app.modules.finance.admin_service import (
     list_admin_categories,
     list_admin_transactions,
     list_church_members,
+    list_congregations,
+    reverse_transaction,
     review_inflow,
     update_category,
+    update_church_member,
 )
 from app.modules.finance.models import (
     AttachmentType,
@@ -41,6 +45,7 @@ from app.modules.finance.models import (
 from app.modules.finance.schemas import (
     AdminTransactionResponse,
     AnnualBalanceSheetResponse,
+    AnnualReceiptResponse,
     BalanceSheetResponse,
     BatchApproveInflowsRequest,
     BatchApproveInflowsResponse,
@@ -53,12 +58,15 @@ from app.modules.finance.schemas import (
     CreateTitheTransferRequest,
     MemberEvolutionResponse,
     MemberReportResponse,
+    ReverseTransactionRequest,
     ReviewContributionRequest,
     UpdateCategoryRequest,
+    UpdateChurchMemberRequest,
 )
 from app.modules.finance.service import (
     create_member_contribution,
     get_attachment_bytes_for_user,
+    get_member_annual_receipt,
     get_my_evolution,
     list_categories,
     list_my_contributions,
@@ -170,6 +178,29 @@ async def get_my_evolution_endpoint(
         db=db,
         tenant_id=tenant.id,
         user=user,
+        year=target_year,
+    )
+
+
+@router.get(
+    "/contributions/me/annual-receipt",
+    response_model=AnnualReceiptResponse,
+    operation_id="get_my_annual_receipt",
+    summary="Membro emite o recibo consolidado anual (somente confirmados)",
+)
+async def get_my_annual_receipt_endpoint(
+    tenant: Annotated[Tenant, Depends(get_current_tenant)],
+    user: Annotated[User, Depends(get_current_user)],
+    membership: Annotated[TenantMembership, Depends(get_current_membership)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
+) -> AnnualReceiptResponse:
+    target_year = year or date.today().year
+    return await get_member_annual_receipt(
+        db=db,
+        tenant=tenant,
+        member_user=user,
+        membership=membership,
         year=target_year,
     )
 
@@ -304,6 +335,65 @@ async def admin_get_member_report_endpoint(
     )
 
 
+@router.patch(
+    "/admin/members/{user_id}",
+    response_model=ChurchMemberItemResponse,
+    operation_id="admin_update_church_member",
+    summary="ADM edita telefone, congregação ou permissão (MEMBER/CHURCH_ADMIN) de um membro",
+)
+async def admin_update_member_endpoint(
+    user_id: str,
+    payload: UpdateChurchMemberRequest,
+    tenant: Annotated[Tenant, Depends(get_current_tenant)],
+    admin: Annotated[User, Depends(get_current_user)],
+    _admin_membership: Annotated[TenantMembership, Depends(require_church_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ChurchMemberItemResponse:
+    return await update_church_member(
+        db=db,
+        tenant_id=tenant.id,
+        member_user_id=user_id,
+        admin=admin,
+        payload=payload,
+    )
+
+
+@router.get(
+    "/admin/members/{user_id}/annual-receipt",
+    response_model=AnnualReceiptResponse,
+    operation_id="admin_get_member_annual_receipt",
+    summary="ADM emite o recibo consolidado anual de um membro específico",
+)
+async def admin_get_member_annual_receipt_endpoint(
+    user_id: str,
+    tenant: Annotated[Tenant, Depends(get_current_tenant)],
+    _admin_membership: Annotated[TenantMembership, Depends(require_church_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
+) -> AnnualReceiptResponse:
+    target_year = year or date.today().year
+    return await get_admin_member_annual_receipt(
+        db=db,
+        tenant=tenant,
+        member_user_id=user_id,
+        year=target_year,
+    )
+
+
+@router.get(
+    "/admin/congregations",
+    response_model=list[str],
+    operation_id="admin_list_congregations",
+    summary="ADM lista as congregações/filiais registradas na igreja",
+)
+async def admin_list_congregations_endpoint(
+    tenant: Annotated[Tenant, Depends(get_current_tenant)],
+    _admin_membership: Annotated[TenantMembership, Depends(require_church_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> list[str]:
+    return await list_congregations(db=db, tenant_id=tenant.id)
+
+
 @router.get(
     "/admin/inflows",
     response_model=list[AdminTransactionResponse],
@@ -320,6 +410,7 @@ async def admin_list_inflows_endpoint(
     member_user_id: Annotated[str | None, Query()] = None,
     status_filter: Annotated[TransactionStatus | None, Query(alias="status")] = None,
     search: Annotated[str | None, Query()] = None,
+    congregation: Annotated[str | None, Query()] = None,
 ) -> list[AdminTransactionResponse]:
     return await list_admin_transactions(
         db=db,
@@ -331,6 +422,7 @@ async def admin_list_inflows_endpoint(
         member_user_id=member_user_id,
         status_filter=status_filter,
         search=search,
+        congregation=congregation,
     )
 
 
@@ -352,6 +444,7 @@ async def admin_create_inflow_endpoint(
     payment_method: Annotated[PaymentMethod, Form()] = PaymentMethod.CASH_ENVELOPE,
     member_user_id: Annotated[str | None, Form()] = None,
     description: Annotated[str | None, Form()] = None,
+    congregation: Annotated[str | None, Form()] = None,
     attachment_type: Annotated[AttachmentType, Form()] = AttachmentType.RECEIPT,
     receipt: Annotated[UploadFile | None, File()] = None,
 ) -> AdminTransactionResponse:
@@ -365,6 +458,7 @@ async def admin_create_inflow_endpoint(
         payment_method=payment_method,
         member_user_id=member_user_id or None,
         description=description,
+        congregation=congregation,
         attachment_type=attachment_type,
         receipt=receipt,
     )
@@ -427,6 +521,7 @@ async def admin_list_outflows_endpoint(
     year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
     month: Annotated[int | None, Query(ge=1, le=12)] = None,
     category_id: Annotated[str | None, Query()] = None,
+    congregation: Annotated[str | None, Query()] = None,
 ) -> list[AdminTransactionResponse]:
     return await list_admin_transactions(
         db=db,
@@ -435,6 +530,7 @@ async def admin_list_outflows_endpoint(
         year=year,
         month=month,
         category_id=category_id,
+        congregation=congregation,
     )
 
 
@@ -455,6 +551,7 @@ async def admin_create_outflow_endpoint(
     competence_date: Annotated[date, Form()],
     payment_method: Annotated[PaymentMethod, Form()] = PaymentMethod.PIX,
     description: Annotated[str | None, Form()] = None,
+    congregation: Annotated[str | None, Form()] = None,
     invoice: Annotated[UploadFile | None, File()] = None,
 ) -> AdminTransactionResponse:
     return await create_admin_outflow(
@@ -466,7 +563,31 @@ async def admin_create_outflow_endpoint(
         competence_date=competence_date,
         payment_method=payment_method,
         description=description,
+        congregation=congregation,
         invoice=invoice,
+    )
+
+
+@router.post(
+    "/admin/transactions/{transaction_id}/reverse",
+    response_model=AdminTransactionResponse,
+    operation_id="admin_reverse_transaction",
+    summary="ADM estorna um lançamento confirmado com trilha de auditoria (sem apagar histórico)",
+)
+async def admin_reverse_transaction_endpoint(
+    transaction_id: str,
+    payload: ReverseTransactionRequest,
+    tenant: Annotated[Tenant, Depends(get_current_tenant)],
+    admin: Annotated[User, Depends(get_current_user)],
+    _admin_membership: Annotated[TenantMembership, Depends(require_church_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AdminTransactionResponse:
+    return await reverse_transaction(
+        db=db,
+        tenant_id=tenant.id,
+        transaction_id=transaction_id,
+        admin=admin,
+        payload=payload,
     )
 
 
@@ -482,6 +603,7 @@ async def admin_get_balance_sheet_endpoint(
     db: Annotated[AsyncSession, Depends(get_db)],
     year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
     month: Annotated[int | None, Query(ge=1, le=12)] = None,
+    congregation: Annotated[str | None, Query()] = None,
 ) -> BalanceSheetResponse:
     today = date.today()
     return await get_balance_sheet(
@@ -489,6 +611,7 @@ async def admin_get_balance_sheet_endpoint(
         tenant_id=tenant.id,
         year=year or today.year,
         month=month or today.month,
+        congregation=congregation,
     )
 
 
