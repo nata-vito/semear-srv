@@ -2,6 +2,7 @@ import base64
 import json
 import logging
 import re
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -11,6 +12,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
+from app.core.logging import emit_log
 from app.modules.ai.schemas import AIStatusResponse, ReceiptExtractionResponse
 from app.modules.finance.models import Category, PaymentMethod, TransactionKind
 from app.modules.finance.repository import FinanceRepository
@@ -256,6 +258,7 @@ class BaseLLMReceiptExtractor(ReceiptExtractor, ABC):
         model = self.resolve_model(settings)
         base_url = self.resolve_base_url(settings)
         prompt = _build_receipt_extraction_prompt(categories)
+        start = time.perf_counter()
 
         try:
             async with httpx.AsyncClient(timeout=settings.AI_TIMEOUT_SECONDS) as client:
@@ -269,12 +272,23 @@ class BaseLLMReceiptExtractor(ReceiptExtractor, ABC):
                     content_type=content_type,
                     filename=filename,
                 )
-            return _parse_llm_receipt_json(
+            parsed = _parse_llm_receipt_json(
                 raw_text,
                 categories=categories,
                 provider=self.provider_name,
                 model=model,
             )
+            emit_log(
+                "ai.extract.ok",
+                category="ai",
+                provider=self.provider_name,
+                model=model,
+                duration_ms=round((time.perf_counter() - start) * 1000, 2),
+                confidence=parsed.confidence,
+                has_amount=parsed.amount is not None,
+                has_category=parsed.matched_category is not None,
+            )
+            return parsed
         except (
             httpx.HTTPError,
             KeyError,
@@ -283,6 +297,18 @@ class BaseLLMReceiptExtractor(ReceiptExtractor, ABC):
             ValueError,
             json.JSONDecodeError,
         ) as exc:
+            http_status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            emit_log(
+                "ai.extract.fallback",
+                level="WARNING",
+                category="ai",
+                provider=self.provider_name,
+                model=model,
+                duration_ms=round((time.perf_counter() - start) * 1000, 2),
+                error_type=type(exc).__name__,
+                http_status=http_status,
+                fallback="heuristic",
+            )
             logger.warning(
                 "%s extraction failed (%s); falling back to heuristic.",
                 self.provider_name,
@@ -339,7 +365,6 @@ class OpenAIVisionExtractor(BaseLLMReceiptExtractor):
         headers = {"Authorization": f"Bearer {api_key}"}
         payload = {
             "model": model,
-            "temperature": 0,
             "response_format": {"type": "json_object"},
             "messages": [
                 {
@@ -491,6 +516,8 @@ EXTRACTOR_REGISTRY: dict[str, type[ReceiptExtractor]] = {
 
 def get_receipt_extractor(provider: str | None = None) -> ReceiptExtractor:
     settings = get_settings()
+    if provider is None and not settings.AI_ENABLED:
+        return HeuristicReceiptExtractor()
     raw_provider = (provider if provider is not None else settings.AI_PROVIDER) or "heuristic"
     normalized = raw_provider.strip().lower()
     extractor_cls = EXTRACTOR_REGISTRY.get(normalized)
@@ -504,7 +531,7 @@ def get_receipt_extractor(provider: str | None = None) -> ReceiptExtractor:
 
 def get_ai_status() -> AIStatusResponse:
     settings = get_settings()
-    extractor = get_receipt_extractor()
+    extractor = get_receipt_extractor(settings.AI_PROVIDER)
     if isinstance(extractor, BaseLLMReceiptExtractor):
         return AIStatusResponse(
             enabled=settings.AI_ENABLED,
